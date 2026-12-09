@@ -249,7 +249,7 @@ def input_area(columns, footer, busy=False, commands=None):
 
 
 def test_the_footer_gives_up_the_least_important_first_as_the_terminal_narrows():
-    parts = ("gpt-6.1-sol · high", 0.42, "≈$1.23")
+    parts = ("gpt-6.1-sol · high", 0.42, "≈$1.23", "", "")
     area = input_area(160, parts)
     wide = plain(area._footer())
     assert wide.startswith("  gpt-6.1-sol · high   ? for shortcuts")
@@ -271,6 +271,25 @@ def test_the_footer_gives_up_the_least_important_first_as_the_terminal_narrows()
         assert get_cwidth(plain(area._footer())) <= max(columns, 23)
     busy = plain(input_area(120, parts, busy=True)._footer())
     assert "enter queues a message" in busy and "? for shortcuts" not in busy
+
+
+def test_the_footer_shows_the_contexts_tokens_and_the_folder_and_gives_the_folder_up_first():
+    parts = ("gpt-6.1-sol · high", 0.42, "≈$1.23", "114.2K/272K", "~/dev/projects/freehand-src")
+    wide = plain(input_area(160, parts)._footer())
+    assert wide.startswith("  gpt-6.1-sol · high · ~/dev/projects/freehand-src   ? for shortcuts")
+    assert wide.rstrip().endswith("42%   114.2K/272K   ≈$1.23")
+    at_120 = plain(input_area(120, parts)._footer())
+    assert " · …/freehand-src   ?" in at_120                       # cut from its start between folders, ...
+    assert tui.BAR_MIN <= at_120.count("━") < meter.bar_width(120, input_area(120, parts).bar_kind)  # then the bar
+    at_80 = plain(input_area(80, parts)._footer())
+    assert at_80.split() == "gpt-6.1-sol · high ? for shortcuts 42% context 114.2K/272K ≈$1.23".split()
+    at_60 = plain(input_area(60, parts)._footer())
+    assert at_60.split() == "gpt-6.1-sol · high ? for shortcuts 42% context".split()  # then the tokens and cost
+    for columns in (160, 120, 100, 80, 60, 30, 20):
+        assert get_cwidth(plain(input_area(columns, parts)._footer())) <= columns
+    assert plain(input_area(160, ("m", None, "", "", "~/w"))._footer()).startswith("  m · ~/w   ? for shortcuts")
+    assert [tui.fit_path("/mnt/f/dev/freehand-src", w) for w in (30, 18, 14, 12)] == [
+        "/mnt/f/dev/freehand-src", "…/dev/freehand-src", "…/freehand-src", "…reehand-src"]
 
 
 def test_the_command_menu_and_the_shortcuts_fit_a_narrow_terminal():
@@ -630,6 +649,23 @@ def test_status_names_the_credentials_and_counts_mcp_servers_and_skills(tmp_path
     assert "Sandbox" not in out
     assert "Extras         2 MCP servers (/mcp) · 1 skill (/skills)" in out
     assert "sk-ant-saved" not in out and "sk-from-the-environment" not in out
+
+
+def test_status_breaks_the_tokens_down_by_kind_and_they_add_up_to_the_total(tmp_path):
+    app = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput(),
+                         console=Console(file=io.StringIO(), width=120))
+    # as the APIs report them: cache reads and writes inside the input, reasoning inside the output
+    app.agent.meta.update(input_tokens=3_476_536, cached_tokens=3_300_000, cache_write_tokens=176_400,
+                          output_tokens=37_600, reasoning_tokens=8_900)
+    rows = dict(ui.token_rows(app.agent.meta))
+    assert rows == {"Input": 136, "Output": 28_700, "Reasoning": 8_900, "Cache read": 3_300_000,
+                    "Cache write": 176_400, "Total": 3_514_136}
+    assert sum(n for k, n in rows.items() if k != "Total") == rows["Total"]
+    app.status()
+    out = [line.split() for line in app.c.file.getvalue().splitlines()]
+    for row in (["Tokens", "Input", "136"], ["Output", "28.7K"], ["Reasoning", "8.9K"], ["Cache", "read", "3.3M"],
+                ["Cache", "write", "176.4K"], ["Total", "3.5M"]):
+        assert row in out, row
 
 
 def test_mcp_lists_the_servers_and_the_tools_of_the_one_picked(tmp_path, monkeypatch):

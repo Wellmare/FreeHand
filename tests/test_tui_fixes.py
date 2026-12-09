@@ -349,7 +349,7 @@ def test_rows_with_wide_characters_line_up_in_pickers_and_the_menu():
     text = plain(tui.picker_body("Resume", rows, list(range(len(rows))), 1, 80))
     cols = {get_cwidth(line.split("  ago")[0][:line.index(" ago")]) for line in text.splitlines() if " ago" in line}
     assert len(cols) == 1                                                  # every detail starts in one column
-    area = tui.InputArea(host(footer_parts=lambda: ("m", None, "")),
+    area = tui.InputArea(host(footer_parts=lambda: ("m", None, "", "", "")),
                          commands={"/中文": "wide", "/ab": "narrow"}, files=None, history=InMemoryHistory(),
                          style=style.pt_style(DARK), input=create_pipe_input().__enter__(), output=Sized(60))
     area.buffer.set_document(Document("/", 1))
@@ -371,7 +371,7 @@ def test_the_editor_opens_at_the_end_of_what_is_typed(tmp_path, monkeypatch):
 
 # ---- 9. the footer and shell mode ------------------------------------------------------------------------------------
 def footer(columns):
-    area = tui.InputArea(host(footer_parts=lambda: ("gpt-6.1-sol · high", 0.42, "≈$1.23")), commands={}, files=None,
+    area = tui.InputArea(host(footer_parts=lambda: ("gpt-6.1-sol · high", 0.42, "≈$1.23", "", "")), commands={}, files=None,
                          history=InMemoryHistory(), style=style.pt_style(DARK),
                          input=create_pipe_input().__enter__(), output=Sized(columns))
     return area, plain(area._footer())
@@ -696,7 +696,7 @@ def test_search_marks_the_matches_and_moves_between_them():
     assert any("class:search" in st for line in shown for st, _ in line)
     log.end_search()
     assert log.query == "" and log.search("nothing here") == (0, 0)
-    area = tui.InputArea(host(footer_parts=lambda: ("m", None, "")), commands={}, files=None,
+    area = tui.InputArea(host(footer_parts=lambda: ("m", None, "", "", "")), commands={}, files=None,
                          history=InMemoryHistory(), style=style.pt_style(DARK),
                          input=create_pipe_input().__enter__(), output=Sized(80), log=log)
     area.start_find()

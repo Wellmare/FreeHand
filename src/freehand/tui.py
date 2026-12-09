@@ -63,6 +63,7 @@ OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 for _mod in "235":
     ANSI_SEQUENCES[f"\x1b[13;{_mod}u"] = ANSI_SEQUENCES[f"\x1b[27;{_mod};13~"] = Keys.ControlJ
 BAR_MIN = 8                                           # cells: a context bar shorter than this is a percentage instead
+PLACE_MIN = 12                                        # cells: a working folder cut shorter than this says too little
 SPIN = "◜◠◝◞◡◟"                                       # a pen going round, for something being waited for
 REWIND = "\x00rewind"                                 # what read() returns for Esc Esc on an empty input
 HISTORY = "\x00history"                               # for Ctrl-R: search what was sent (self.left holds the input)
@@ -109,12 +110,32 @@ class Host(Protocol):
     palette: dict[str, str]
 
     def activity(self) -> Fragments: ...
-    def footer_parts(self) -> tuple[str, float | None, str]: ...
+    def footer_parts(self) -> tuple[str, float | None, str, str, str]: ...
     def interrupt(self) -> None: ...
     def on_paste(self, data: str) -> str: ...
     def paste_image(self) -> str | None: ...
     def expand_last(self) -> None: ...
     def take_back(self) -> str | None: ...
+
+
+def fit_path(path: str, width: int) -> str:
+    """Cut *path* to *width* terminal cells from its start, beginning with … when cut: its end is the part that
+    tells it apart. The cut falls between folders when there is room for the last one whole."""
+    if get_cwidth(path) <= width:
+        return path
+    out, used = "", 0
+    for ch in reversed(path):
+        w = get_cwidth(ch)
+        if used + w > width - 1:
+            break
+        out, used = ch + out, used + w
+    cut = re.search(r"[\\/]", out)
+    return "…" + (out[cut.start():] if cut and cut.start() > 0 else out)
+
+
+def place_min(path: str) -> int:
+    """The fewest cells the footer cuts the working folder to: room for its last folder whole after "…/"."""
+    return min(get_cwidth(path), max(PLACE_MIN, get_cwidth(re.split(r"[\\/]", path.rstrip("\\/"))[-1]) + 2))
 
 
 def fit(text: str, width: int) -> str:
@@ -1430,12 +1451,13 @@ class InputArea:
         return _clip_fragments(frags, self._width())
 
     def _footer(self) -> Fragments:
-        """The model and a hint on the left; context and cost on the right. A row too short for all of it first
-        shortens the bar, then gives things up in this order: the bar (a percentage stays), the cost, the hint, the
-        rest of the right side. Something just said (a flash) takes the hint's place and is never given up. While a
-        slam plays the bar is up on the stage, so its place here stays empty."""
+        """The model, the working folder and a hint on the left; context and cost on the right. A row too short for
+        all of it first shortens the folder from its start, then the bar, then gives things up in this order: the
+        folder, the bar (a percentage stays), the context's tokens, the cost, the hint, the rest of the right side.
+        Something just said (a flash) takes the hint's place and is never given up. While a slam plays the bar is up
+        on the stage, so its place here stays empty."""
         width = self._width()
-        model, level, tail = self.host.footer_parts()
+        model, level, tail, used, place = self.host.footer_parts()
         flash = time.time() < self.flash_until
         hint: Fragments = [("class:flash", self.flash_text)] if flash and not self.finding else self._hints()
         flash = flash or bool(self.finding)                 # the search's count is never given up either
@@ -1445,25 +1467,38 @@ class InputArea:
         size = lambda frags: sum(get_cwidth(t) for _, t in frags)            # noqa: E731
         nominal = meter.bar_width(width, self.bar_kind) if level is not None else 0
 
-        def build(n: int, with_cost: bool, with_hint: bool, with_box: bool) -> tuple[Fragments, Fragments, int, str]:
+        def build(n: int, room: int, with_used: bool, with_cost: bool, with_hint: bool,
+                  with_box: bool) -> tuple[Fragments, Fragments, int, str]:
             label = "context " if n else f"{round(level * 100)}% context" if level is not None else ""
             right: Fragments = [("class:dim", label)] if label else []
             if n:
                 cells = meter.footer(level or 0.0, n, self.host.palette, self.bar_kind)
                 right += [("", " " * len(cells))] if self.slam else [(c.style(), c.ch) for c in cells]
-            for text in (cost if with_cost else []) + (box if with_box else []):
+            for text in ([used] if with_used and used else []) + (cost if with_cost else []) + \
+                    (box if with_box else []):
                 right.append(("class:dim", ("   " if right else "") + text))
             right.append(("", "  "))
-            left: Fragments = [("class:dim", "  " + model)] + ([("", "   ")] + hint if with_hint else [])
+            left: Fragments = [("class:dim", "  " + model)]
+            if room:
+                left.append(("class:dim", " · " + fit_path(place, room)))
+            left += [("", "   ")] + hint if with_hint else []
             return left, right, n, label
 
-        for bar, with_cost, with_hint, with_box in ((True, True, True, True), (False, True, True, True),
-                                                    (False, False, True, True), (False, False, flash, True),
-                                                    (False, False, flash, False)):
-            left, right, n, label = build(nominal if bar else 0, with_cost, with_hint, with_box)
+        for bar, with_place, with_used, with_cost, with_hint, with_box in (
+                (True, True, True, True, True, True), (True, False, True, True, True, True),
+                (False, False, True, True, True, True), (False, False, False, True, True, True),
+                (False, False, False, False, True, True), (False, False, False, False, flash, True),
+                (False, False, False, False, flash, False)):
+            n, room = nominal if bar else 0, get_cwidth(place) if with_place and place else 0
+            args = (with_used, with_cost, with_hint, with_box)
+            left, right, n, label = build(n, room, *args)
             over = size(left) + size(right) + 2 - width
+            if over > 0 and room > place_min(place):                      # the folder's start goes first
+                room = max(place_min(place), room - over)
+                left, right, n, label = build(n, room, *args)
+                over = size(left) + size(right) + 2 - width
             if over > 0 and n - over >= BAR_MIN:
-                left, right, n, label = build(n - over, with_cost, with_hint, with_box)
+                left, right, n, label = build(n - over, room, *args)
                 over = 0
             if over <= 0:
                 break

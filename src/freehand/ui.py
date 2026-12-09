@@ -209,6 +209,30 @@ def context_share(agent: Agent) -> float | None:
     return min(1.0, used / window) if window and used else None
 
 
+def compact_k(n: float) -> str:
+    """kfmt without a trailing .0, for the footer: "272K", "1M", "114.2K"."""
+    return re.sub(r"\.0(?=[KM])", "", kfmt(n))
+
+
+def context_used_text(agent: Agent, tokens: int | None = None) -> str:
+    """The context the last request used, for the footer: "114.2K/272K" ("" before the first request)."""
+    used = (agent.meta.get("last_context_tokens") or 0) if tokens is None else tokens
+    if not used:
+        return ""
+    window = agent.cfg.get("context_window")
+    return f"{compact_k(used)}/{compact_k(window)}" if window else compact_k(used)
+
+
+def token_rows(meta: dict[str, Any]) -> list[tuple[str, int]]:
+    """A session's tokens by kind, each counted once: the API reports cache reads and writes inside the input and
+    reasoning inside the output, so those are taken out of them here and the rows add up to the total."""
+    inp, out = int(meta.get("input_tokens") or 0), int(meta.get("output_tokens") or 0)
+    read, written = int(meta.get("cached_tokens") or 0), int(meta.get("cache_write_tokens") or 0)
+    reasoning = int(meta.get("reasoning_tokens") or 0)
+    return [("Input", max(inp - read - written, 0)), ("Output", max(out - reasoning, 0)), ("Reasoning", reasoning),
+            ("Cache read", read), ("Cache write", written), ("Total", inp + out)]
+
+
 def footer_parts(agent: Agent) -> tuple[str, str]:
     """The footer around its context bar: model and effort before it, cost after."""
     m, cfg = agent.meta, agent.cfg
@@ -1479,9 +1503,13 @@ class Interactive:
             return self.context_estimate[0]
         return context_share(self.agent)
 
-    def footer_parts(self) -> tuple[str, float | None, str]:
+    def footer_parts(self) -> tuple[str, float | None, str, str, str]:
         head, tail = footer_parts(self.agent)
-        return head, self.context_level(), tail
+        level, window = self.context_level(), self.agent.cfg.get("context_window")
+        estimated = self.context_estimate and self.context_estimate[1] == self.agent.meta.get("last_context_tokens")
+        used = context_used_text(self.agent, round(level * window) if estimated and level is not None and window
+                                 else None)
+        return head, level, tail, used, short_path(self.cwd)
 
     def status_payload(self) -> dict[str, Any]:
         """What the status-line command gets on stdin: what the session already knows about itself (issue #697)."""
@@ -2420,15 +2448,21 @@ class Interactive:
         grid.add_column()
         window = cfg.get("context_window")
         used = m["last_context_tokens"]
-        cached = f" ({100 * m['cached_tokens'] / m['input_tokens']:.0f}% cached)" if m["input_tokens"] else ""
         grid.add_row("Model", f"{cfg['model']} · {cfg.get('reasoning_effort')} · {cfg.get('provider') or 'openai-responses'}")
         grid.add_row("Account", plan_text(self.agent))
         grid.add_row("Credentials", " · ".join(self.credentials()) or Text("none: /login", style="warn"))
         grid.add_row("Context", f"{used:,} tokens" + (f" of {window:,} ({100 * used / window:.0f}%)" if window else ""))
         grid.add_row("This session", f"model calls {m['model_calls']} · tool calls {m['tool_calls']} · context edits "
                                      f"{m['transcript_edits']}")
-        grid.add_row("Tokens", f"in {m['input_tokens']:,}{cached} · out {m['output_tokens']:,}" +
-                     (f" · {cost_text(self.agent)}" if cost_text(self.agent) else ""))
+        tokens = Table.grid(padding=(0, 3))
+        tokens.add_column(no_wrap=True)
+        tokens.add_column(justify="right", no_wrap=True)
+        for name, n in token_rows(m):
+            total = name == "Total"
+            tokens.add_row(Text(name, style="bold" if total else ""), Text(kfmt(n), style="bold" if total else ""))
+        grid.add_row("Tokens", tokens)
+        if cost_text(self.agent):
+            grid.add_row("Cost", cost_text(self.agent))
         servers = len(mcp.servers(session.load_settings()))
         skills = len(session.skills(self.cwd, cfg.get("project_instructions", True) is not False))
         grid.add_row("Extras", f"{servers} MCP server{'s' * (servers != 1)} (/mcp) · "

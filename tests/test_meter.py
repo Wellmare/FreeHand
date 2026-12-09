@@ -53,7 +53,7 @@ def test_the_footer_gives_its_bar_up_while_the_stage_plays():
     from prompt_toolkit.history import InMemoryHistory
     from prompt_toolkit.input import create_pipe_input
     from freehand import tui
-    host = SimpleNamespace(busy=False, palette=P, footer_parts=lambda: ("gpt-6.1-sol · high", 0.5, ""),
+    host = SimpleNamespace(busy=False, palette=P, footer_parts=lambda: ("gpt-6.1-sol · high", 0.5, "", "", ""),
                            activity=lambda: [], interrupt=lambda: None, on_paste=lambda d: d, paste_image=lambda: None,
                            expand_last=lambda: None)
     with create_pipe_input() as inp:
@@ -83,8 +83,9 @@ def test_a_context_edit_plays_the_slam_and_the_bar_shows_the_estimate(tmp_path):
     assert printed == []                                                             # held behind the stage
     played[0][3]()                                                                   # the stage closes
     assert printed == ["transcript_edit", "stream"] and app.held is None
-    head, level, tail = app.footer_parts()
+    head, level, tail, used, place = app.footer_parts()
     assert head.endswith(" high") and abs(level - 0.156) < 1e-9
+    assert used == "1.6K/10K" and place == ui.short_path(tmp_path)                  # the estimate in tokens too
     app.agent.meta["last_context_tokens"] = 2_000                                    # the next request's real usage
     assert app.context_level() == 0.2
 
