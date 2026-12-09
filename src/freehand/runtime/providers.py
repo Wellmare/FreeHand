@@ -1160,7 +1160,7 @@ class Chat:
 # mid-conversation system messages, and prompt-cache breakpoints where the last requests ended. A response that a
 # safety classifier stops ends the turn (agent.handle_refusal); it is never retried on another model.
 MAX_TOKENS = 128000                    # max_output_tokens null = the model's maximum
-CACHE_BREAKPOINTS = 4                  # the API's limit per request, the top-level automatic breakpoint included
+CACHE_BREAKPOINTS = 3                  # the API's limit per request, the top-level automatic breakpoint included
 # Models that take mid-conversation system messages; the others get harness notes as user text.
 SYSTEM_MESSAGES = ("claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5",
                    "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos")
