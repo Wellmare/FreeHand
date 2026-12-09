@@ -125,6 +125,7 @@ def test_every_current_claude_model_through_a_gateway_has_its_window():
     for name in ("claude-sonnet-4-6", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-8", "claude-haiku-5-5"):
         assert session.context_window(f"gw-anthropic-{name}") == 1000000, name
     assert session.context_window("gw-anthropic-claude-haiku-4-5") == 200000
+    assert session.context_window("Anthropic/claude-opus-5-5[1m]") == 1000000              # the 1M variant's name
 
 
 def test_every_claude_or_gpt_model_with_a_window_has_a_price():

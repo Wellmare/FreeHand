@@ -176,9 +176,10 @@ def cached_pricing(model: str) -> dict[str, Any] | None:
 
 def base_model(model: Any) -> str:
     """The model's own name without a gateway or provider prefix, for the built-in tables: gw-gpt-6-astra ->
-    gpt-6-astra, deepseek/deepseek-reasoner -> deepseek-reasoner, my-gateway-claude-opus-5-5 -> claude-opus-5-5."""
+    gpt-6-astra, deepseek/deepseek-reasoner -> deepseek-reasoner, my-gateway-claude-opus-5-5 -> claude-opus-5-5,
+    Anthropic/claude-opus-5-5[1m] -> claude-opus-5-5 (a gateway's variant marker, here the 1M-token window)."""
     name = str(model or "").split("@", 1)[0]
-    slug = name.rsplit("/", 1)[-1].split(":", 1)[0]
+    slug = re.sub(r"\[[^\]]*\]$", "", name.rsplit("/", 1)[-1].split(":", 1)[0])
     low = slug.lower()
     if low in PRICING:
         return low

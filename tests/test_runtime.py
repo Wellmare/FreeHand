@@ -140,6 +140,7 @@ def test_gateway_model_names_get_the_builtin_price(tmp_path):
     mod = load_runtime(tmp_path / "s")
     assert mod.base_model("gw-gpt-6-astra") == "gpt-6-astra"
     assert mod.base_model("my-gateway-claude-opus-5-5") == "claude-opus-5-5"
+    assert mod.base_model("Anthropic/claude-opus-5-5[1m]") == "claude-opus-5-5"          # a gateway's variant marker
     assert mod.base_model("gpt-6.1-sol") == "gpt-6.1-sol" and mod.base_model("mystery") == "mystery"
     srv = FakeResponses([[say("ok")]])
     try:
