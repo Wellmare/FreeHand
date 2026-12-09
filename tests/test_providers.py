@@ -205,6 +205,32 @@ def test_anthropic_transcript_helpers():
             {"role": "user", "content": [{"type": "text", "text": "b"}]},
             {"role": "user", "content": [{"type": "text", "text": "c"}]}]
     assert providers.Anthropic.cache_points([2, 3, 4], msgs) == [0, 2]
+    # with a cache TTL the final message carries the breakpoint itself, unless its last block cannot
+    one_h = {"type": "ephemeral", "ttl": "1h"}
+    params, points = providers.Anthropic.explicit_last({"cache_control": one_h, "messages": msgs}, [0, 2])
+    assert "cache_control" not in params and points == [0, 2, 3]
+    ends_in_system = {"cache_control": one_h, "messages": msgs + [{"role": "system", "content": "note"}]}
+    assert providers.Anthropic.explicit_last(ends_in_system, [0]) == (ends_in_system, [0])
+    no_ttl = {"cache_control": {"type": "ephemeral"}, "messages": msgs}
+    assert providers.Anthropic.explicit_last(no_ttl, [0]) == (no_ttl, [0])
+
+
+def test_a_cache_ttl_puts_the_last_breakpoint_on_a_block_not_on_the_request(tmp_path, monkeypatch):
+    # gateway.ohmycode.ai answers "Invalid request." to a top-level marker with a ttl when the request ends in two
+    # user messages, as it does on a model that takes harness notes as user text: a tool result, then the note
+    srv = FakeAnthropic([[tool_use("bash", 1, command="echo hi")], [text("done")]])
+    try:
+        h = anthropic_session(tmp_path, srv.url, monkeypatch, model="claude-opus-4-6", cache_ttl="1h")
+        assert load_runtime(h).Agent(h).run() == 0
+    finally:
+        srv.close()
+    one_h = {"type": "ephemeral", "ttl": "1h"}
+    first, second = srv.requests
+    assert "cache_control" not in first and first["messages"][-1]["content"][-1]["cache_control"] == one_h
+    assert "cache_control" not in second and [m["role"] for m in second["messages"]][-2:] == ["user", "user"]
+    assert second["messages"][-1]["content"][-1]["cache_control"] == one_h
+    assert second["messages"][0]["content"][-1]["cache_control"] == one_h       # where the first request ended
+    assert "cache_control" not in json.dumps(transcript(h))
 
 
 def strict_pairing(reply):

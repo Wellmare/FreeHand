@@ -1288,6 +1288,27 @@ class Anthropic:
         return added
 
     @staticmethod
+    def cacheable(m: dict[str, Any]) -> bool:
+        """Whether a message's last block can carry a prompt-cache breakpoint."""
+        c = m.get("content")
+        if m.get("role") not in ("user", "assistant") or not isinstance(c, list) or not c:
+            return False
+        last = c[-1]
+        return (isinstance(last, dict) and last.get("type") not in ("thinking", "redacted_thinking")
+                and not (last.get("type") == "text" and not last.get("text")) and "cache_control" not in last)
+
+    @staticmethod
+    def explicit_last(params: dict[str, Any], points: list[int]) -> tuple[dict[str, Any], list[int]]:
+        """With a cache TTL, the final message gets the breakpoint the top-level marker would put there. Some
+        gateways (gateway.ohmycode.ai) answer a bare "Invalid request." to a top-level marker with a ttl when the
+        request ends in two user messages (a harness note, then the person's message); a block marker is taken."""
+        top, messages = params.get("cache_control") or {}, params["messages"]
+        if "ttl" not in top or not messages or not Anthropic.cacheable(messages[-1]):
+            return params, points
+        return ({k: v for k, v in params.items() if k != "cache_control"},
+                sorted(set(points) | {len(messages) - 1}))
+
+    @staticmethod
     def cache_points(ends: list[int], messages: list[dict[str, Any]]) -> list[int]:
         """Messages that get an explicit prompt-cache breakpoint: where each of the last three requests ended.
 
@@ -1297,13 +1318,7 @@ class Anthropic:
         further back than that, so the whole prefix would be written again at the cache-write price. A breakpoint
         where each earlier request ended leaves an entry from before the edit. Breakpoints already in the transcript
         count against the API's limit."""
-        def cacheable(m: dict[str, Any]) -> bool:
-            c = m.get("content")
-            if m.get("role") not in ("user", "assistant") or not isinstance(c, list) or not c:
-                return False
-            last = c[-1]
-            return (isinstance(last, dict) and last.get("type") not in ("thinking", "redacted_thinking")
-                    and not (last.get("type") == "text" and not last.get("text")) and "cache_control" not in last)
+        cacheable = Anthropic.cacheable
         used = sum(1 for m in messages if isinstance(m.get("content"), list)
                    for b in m["content"] if isinstance(b, dict) and "cache_control" in b)
         points: list[int] = []
@@ -1513,7 +1528,7 @@ class Anthropic:
         client = anthropic_client(token, str(agent.cfg.get("api_base") or self.api_base),
                                   timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google")
         params = self.params(agent)
-        points = self.cache_points(agent.request_ends, params["messages"])
+        params, points = self.explicit_last(params, self.cache_points(agent.request_ends, params["messages"]))
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
         wire = {**params, "messages": mark_cache_points(params["messages"], points, cache_control(agent.cfg))} if points else params
         try:
