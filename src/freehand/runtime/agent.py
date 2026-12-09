@@ -218,6 +218,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "shell_environment_policy": None,
     "send_reasoning": "auto",
     "request_extra": None,
+    "cache_ttl": None,
     "accounts": None,
     "retry_budget_s": None,
     "request_max_retries": 4,
@@ -262,6 +263,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "shell_environment_policy": "Subprocess env filter: inherit (all|core|none), "
                                     "ignore_default_excludes, exclude, include_only, set",
         "send_reasoning": "openai-chat: auto | true | false: send earlier reasoning back where the model expects it",
+        "cache_ttl": "anthropic: prompt-cache lifetime, 5m | 1h (1h cache writes cost 2x input instead of 1.25x); "
+                     "null = the API default (5m)",
         "request_extra": "openai-chat: extra request fields for the service, e.g. {\"reasoning\": {\"effort\": \"high\"}}",
         "retry_budget_s": "optional cap on accumulated retry waits per model call, excluding request time; "
                           "null = use retry counts and keep waiting for a lost network",
@@ -1408,7 +1411,10 @@ class Agent:
     def _rates(self, inp: int) -> dict[str, Any]:
         model = str(self.cfg.get("model"))
         pr = self.cfg.get("pricing_per_token") or PRICING.get(base_model(model)) or cached_pricing(model) or {}
-        return pr["long"] if pr.get("long") and inp > int(pr.get("long_above") or LONG_CONTEXT_ABOVE) else pr
+        rate = pr["long"] if pr.get("long") and inp > int(pr.get("long_above") or LONG_CONTEXT_ABOVE) else pr
+        if self.cfg.get("cache_ttl") == "1h" and "cache_write" in rate and not self.cfg.get("pricing_per_token"):
+            rate = {**rate, "cache_write": float(rate["cache_write"]) * 1.6}   # 1h writes: 2x input, not 1.25x
+        return rate
 
     def account(self, resp: dict[str, Any], *, keepalive: bool = False) -> None:
         u = resp.get("usage") or {}

@@ -52,7 +52,7 @@ def _sha(text: str | bytes) -> str:
     return hashlib.sha256(text.encode("utf-8") if isinstance(text, str) else text).hexdigest()
 
 
-def mark_cache_points(items: list[Any], points: list[int] | None) -> list[Any]:
+def mark_cache_points(items: list[Any], points: list[int] | None, cache_control: dict[str, Any] | None = None) -> list[Any]:
     """*items* with a prompt-cache breakpoint on the last content block of each item in *points*; the items passed in
     are not changed."""
     if not points:
@@ -60,7 +60,7 @@ def mark_cache_points(items: list[Any], points: list[int] | None) -> list[Any]:
     out = list(items)
     for i in points:
         content = list(out[i]["content"])
-        content[-1] = {**content[-1], "cache_control": {"type": "ephemeral"}}
+        content[-1] = {**content[-1], "cache_control": dict(cache_control or {"type": "ephemeral"})}
         out[i] = {**out[i], "content": content}
     return out
 

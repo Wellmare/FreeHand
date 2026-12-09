@@ -1225,6 +1225,12 @@ def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout:
     return anthropic.Anthropic(api_key=api_key, **kwargs)
 
 
+def cache_control(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Claude prompt-cache marker; `cache_ttl` ("5m" | "1h") from the config sets its lifetime."""
+    ttl = cfg.get("cache_ttl")
+    return {"type": "ephemeral", "ttl": str(ttl)} if ttl else {"type": "ephemeral"}
+
+
 class Anthropic:
     """Claude through the Messages API, using the official `anthropic` SDK. The transcript is the `messages` list
     (assistant turns are kept exactly as returned, thinking blocks and signatures included)."""
@@ -1479,7 +1485,7 @@ class Anthropic:
             for i, m in enumerate(messages)]
         params: dict[str, Any] = {
             "model": deployment(model, cfg.get("accounts")), "max_tokens": max_tokens, "system": agent.prompt, "messages": messages,
-            "tools": self.tools(agent.tools), "cache_control": {"type": "ephemeral"},
+            "tools": self.tools(agent.tools), "cache_control": cache_control(cfg),
         }
         effort = str(cfg.get("reasoning_effort") or "medium")
         if not old and effort in ("none", "off"):    # Claude has no "none" effort: thinking is turned off instead
@@ -1509,7 +1515,7 @@ class Anthropic:
         params = self.params(agent)
         points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
-        wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
+        wire = {**params, "messages": mark_cache_points(params["messages"], points, cache_control(agent.cfg))} if points else params
         try:
             with _SocketTracker(agent) as tracker:
                 _hook_httpx_sockets(client, tracker)
