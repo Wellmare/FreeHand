@@ -1714,6 +1714,9 @@ class Agent:
         tail = f"[killed after {timeout}s timeout]" if killed else f"[exit {rc}, {dur:.1f}s]"
         return (shown.rstrip("\n") + "\n" if shown.strip() else "") + tail
 
+    def tool_powershell(self, args: dict[str, Any], k: int) -> str:
+        return self.tool_bash(args, k, "powershell")
+
     def _wait_command(self, p: subprocess.Popen, timeout: int) -> int:
         deadline = time.monotonic() + timeout
         interval = self.cfg.get("cache_keepalive_s")
@@ -2094,7 +2097,7 @@ class Agent:
                 if result is None:
                     try:
                         if name in shells(self.cfg):
-                            result = self.tool_bash(args, k, name)
+                            result = (self.tool_powershell if name == "powershell" else self.tool_bash)(args, k)
                         else:
                             result = f"unknown tool {name}"
                     except Cancelled:

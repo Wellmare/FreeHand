@@ -155,7 +155,7 @@ def test_tui_status_row_preserves_ansi_and_truncates_to_width():
     row = "\x1b]8;;https://example.com\x07link\x1b]8;;\x07\x07 \x1b[1;34m中文测试row\x1b[0m extra"
     host = SimpleNamespace(
         busy=False, palette=style.PALETTES["dark"],
-        footer_parts=lambda: ("gpt-6.1-sol", 0.42, "≈$1.23"),
+        footer_parts=lambda: ("gpt-6.1-sol", 0.42, "≈$1.23", "", ""),
         status_line_text=lambda: row,
         activity=lambda: [], interrupt=lambda: None, on_paste=lambda d: d,
         paste_image=lambda: None, expand_last=lambda: None, take_back=lambda: None,
