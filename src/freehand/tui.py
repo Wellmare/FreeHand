@@ -63,7 +63,12 @@ OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 # new line. prompt_toolkit reads the xterm ones as a plain Enter, which sent a half-written message.
 for _mod in "235":
     ANSI_SEQUENCES[f"\x1b[13;{_mod}u"] = ANSI_SEQUENCES[f"\x1b[27;{_mod};13~"] = Keys.ControlJ
-BAR_MIN = 8                                           # cells: a context bar shorter than this is a percentage instead
+# Alt with a letter arrives as Esc and that letter, which on a Russian layout is a Cyrillic one no shortcut names: read
+# it as the Latin letter on the same key, so that Alt-P, Alt-V and the editing keys work without switching the layout.
+for _ru, _en in zip("йцукенгшщзхъфывапролджэячсмитьбюё" "ЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮЁ",
+                    "qwertyuiop[]asdfghjkl;'zxcvbnm,.`" 'QWERTYUIOP{}ASDFGHJKL:"ZXCVBNM<>~'):
+    ANSI_SEQUENCES["\x1b" + _ru] = (Keys.Escape, _en)     # type: ignore[assignment]
+BAR_MIN = 8                                         # cells: a context bar shorter than this is a percentage instead
 PLACE_MIN = 12                                        # cells: a working folder cut shorter than this says too little
 SPIN = "◜◠◝◞◡◟"                                       # a pen going round, for something being waited for
 REWIND = "\x00rewind"                                 # what read() returns for Esc Esc on an empty input
@@ -1238,13 +1243,10 @@ class InputArea:
         def _(event: Any) -> None:
             self.help_page += 1
 
-        # Terminals on Windows keep Ctrl-V for pasting text, so it never gets here: Alt-V does the same. With a
-        # Cyrillic layout on, that key sends its own letter.
+        # Terminals on Windows keep Ctrl-V for pasting text, so it never gets here: Alt-V does the same
         @kb.add("c-v", filter=typing)
         @kb.add("escape", "v", filter=typing)
         @kb.add("escape", "V", filter=typing)
-        @kb.add("escape", "м", filter=typing)
-        @kb.add("escape", "М", filter=typing)
         def _(event: Any) -> None:
             token = self.host.paste_image()
             if token:
@@ -1300,6 +1302,7 @@ class InputArea:
         @kb.add("up", filter=finding)
         @kb.add("c-p", filter=finding)
         @kb.add("n", filter=moving)
+        @kb.add("т", filter=moving)                     # the same key on a Russian layout
         def _(event: Any) -> None:
             self.finding = "moving"                     # n and N move from here on, as in less
             self.step_find(-1)
@@ -1307,6 +1310,7 @@ class InputArea:
         @kb.add("down", filter=finding)
         @kb.add("c-n", filter=finding)
         @kb.add("N", filter=moving)
+        @kb.add("Т", filter=moving)
         def _(event: Any) -> None:
             self.finding = "moving"
             self.step_find(1)

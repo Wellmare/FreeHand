@@ -77,7 +77,7 @@ input and a footer with the model, context use and cost.
 | Ctrl-Z | suspend to the shell; `fg` brings it back |
 | Esc, Ctrl-C | stop the turn (the model call and the running command); the model keeps what it had written |
 | Esc Esc | clear the input (↑ brings it back), or rewind to before one of your messages |
-| Ctrl-V, Alt-V | paste an image (or drag an image file in); on Windows use Alt-V, as terminals there keep Ctrl-V |
+| Ctrl-V, Alt-V | paste an image, or image files copied in Explorer (or drag one in); on Windows use Alt-V |
 | Ctrl-O | show the commands' output in full (a running one as it comes), and fold it again |
 | PgUp, PgDn | scroll the conversation |
 | Ctrl-D | quit; the conversation stays in the terminal's scrollback (while the model works, a second Ctrl-D) |

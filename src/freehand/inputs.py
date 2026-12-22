@@ -30,6 +30,7 @@ GENERATED = re.compile(r"(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_ca
 # dragged-in file but not that one.
 IMAGE_RE = re.compile(r"""'([^']+?\.(?:png|jpe?g|gif|webp))'|"([^"]+?\.(?:png|jpe?g|gif|webp))"|"""
                       r"""((?:[^\s'"\\]|[\u00a0\u202f]|\\.)+\.(?:png|jpe?g|gif|webp))(?=$|[\s,.;:)!?])""", re.I)
+IMAGE_NAME = re.compile(r"\.(png|jpe?g|gif|webp)$", re.I)
 
 
 def existing(raw: str, cwd: Path) -> Path | None:
@@ -215,22 +216,30 @@ def find_images(text: str, cwd: Path, max_bytes: int = attachments.OUTPUT_MAX, *
     return images, problems
 
 
-def clipboard_image() -> bytes | None:
+def clipboard_image() -> bytes | list[Path] | None:
     """The image on the clipboard as PNG bytes, or None. macOS reads it with osascript (PNG, or TIFF converted with
-    sips); Linux with wl-paste on Wayland or xclip on X11; Windows with PowerShell."""
+    sips); Linux with wl-paste on Wayland or xclip on X11; Windows with PowerShell. Files copied in Explorer are on
+    the clipboard by name only: the image files among them come as their paths."""
     try:
         if sys.platform == "win32":
             with tempfile.TemporaryDirectory() as tmp:
                 path = os.path.join(tmp, "clip.png")
-                # The path goes in by the environment: no quoting of a profile folder's name inside the script.
+                names = Path(tmp, "files.txt")          # a file, not stdout: that has the console's code page
+                # The paths go in by the environment: no quoting of a profile folder's name inside the script.
                 script = ("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
                           "$image = [System.Windows.Forms.Clipboard]::GetImage(); "
                           "if ($image) { $image.Save($env:FREEHAND_CLIP_PNG, "
-                          "[System.Drawing.Imaging.ImageFormat]::Png) }")
+                          "[System.Drawing.Imaging.ImageFormat]::Png) } "
+                          "else { [System.IO.File]::WriteAllLines($env:FREEHAND_CLIP_FILES, "
+                          "[string[]]@([System.Windows.Forms.Clipboard]::GetFileDropList())) }")
                 subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", script],
-                               capture_output=True, timeout=15, env={**os.environ, "FREEHAND_CLIP_PNG": path},
+                               capture_output=True, timeout=15,
+                               env={**os.environ, "FREEHAND_CLIP_PNG": path, "FREEHAND_CLIP_FILES": str(names)},
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                return (Path(path).read_bytes() or None) if os.path.exists(path) else None
+                if os.path.exists(path):
+                    return Path(path).read_bytes() or None
+                copied = names.read_text(encoding="utf-8").splitlines() if names.exists() else []
+                return [p for p in map(Path, copied) if IMAGE_NAME.search(p.name) and p.is_file()] or None
         if sys.platform == "darwin":
             with tempfile.TemporaryDirectory() as tmp:
                 for cls, name in (("PNGf", "clip.png"), ("TIFF", "clip.tiff")):
@@ -268,7 +277,7 @@ def image_path(text: str, cwd: Path) -> Path | None:
     quoted = len(raw) > 1 and raw[0] == raw[-1] and raw[0] in "'\""
     if quoted:
         raw = raw[1:-1]
-    if "\n" in raw or not re.search(r"\.(png|jpe?g|gif|webp)$", raw, re.I):
+    if "\n" in raw or not IMAGE_NAME.search(raw):
         return None
     return _image_file(raw, cwd, shell_escaped=not quoted)
 

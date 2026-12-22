@@ -139,6 +139,60 @@ def test_ctrl_v_and_alt_v_paste_an_image_also_on_a_cyrillic_layout(key):
         assert not area.last_esc
 
 
+def test_alt_shortcuts_work_on_a_russian_layout():
+    host = SimpleNamespace(busy=False, palette=style.PALETTES["dark"], footer_parts=lambda: ("m", None, "", "", ""),
+                           activity=lambda: [], interrupt=lambda: None, on_paste=lambda d: d,
+                           paste_image=lambda: None, expand_last=lambda: None)
+
+    def read(keys):
+        with create_pipe_input() as inp:
+            area = tui.InputArea(host, commands={}, files=None, history=InMemoryHistory(), style=STYLE, input=inp,
+                                 output=DummyOutput())
+            inp.send_text(keys)
+            return area.read()
+
+    assert read("\x1bз") == read("\x1bЗ") == tui.MODEL                       # Alt-P
+    assert read("один два\x1bиX\r") == read("один два\x1bbX\r") == "один Xдва"      # Alt-B: a word back
+    assert read("привет мир\r") == "привет мир"                              # without Alt they are letters
+
+
+def test_n_moves_between_finds_on_a_russian_layout(monkeypatch):
+    host = SimpleNamespace(busy=False, palette=style.PALETTES["dark"], footer_parts=lambda: ("m", None, "", "", ""),
+                           activity=lambda: [], interrupt=lambda: None, on_paste=lambda d: d,
+                           paste_image=lambda: None, expand_last=lambda: None)
+    steps = []
+    with create_pipe_input() as inp:
+        area = tui.InputArea(host, commands={}, files=None, history=InMemoryHistory(), style=STYLE, input=inp,
+                             output=DummyOutput())
+        monkeypatch.setattr(area, "start_find", lambda: setattr(area, "finding", "moving"))
+        monkeypatch.setattr(area, "step_find", steps.append)
+        monkeypatch.setattr(area, "end_find", lambda: setattr(area, "finding", None))
+        inp.send_text("\x06nтNТ\x03done\r")
+        assert area.read() == "done" and steps == [-1, -1, 1, 1]
+
+
+def test_image_files_copied_in_explorer_are_attached(tmp_path, monkeypatch):
+    shots = [tmp_path / "снимок экрана.png", tmp_path / "b.JPG"]
+    for path in (*shots, tmp_path / "notes.txt"):
+        path.write_bytes(PNG)
+    copied = [*shots, tmp_path / "notes.txt", tmp_path / "gone.png"]
+
+    def fake_run(args, env, **kw):
+        with open(env["FREEHAND_CLIP_FILES"], "w", encoding="utf-8") as f:
+            f.writelines(f"{path}\n" for path in copied)
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    app = ui.Interactive(session.create(tmp_path, interactive=True), tmp_path, pt_output=DummyOutput())
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        m.setattr(subprocess, "run", fake_run)
+        assert inputs.clipboard_image() == shots
+        assert app.paste_image() == "[Image #1] [Image #2] "
+        copied[:] = [tmp_path / "notes.txt"]
+        assert inputs.clipboard_image() is None
+    assert app.images[1] == ("снимок экрана.png", PNG) and app.image_paths == {1: str(shots[0]), 2: str(shots[1])}
+
+
 def test_no_image_hint_does_not_suggest_mac_shortcuts_on_windows(monkeypatch):
     messages = []
     monkeypatch.setattr(inputs, 'clipboard_image', lambda: None)

@@ -1571,21 +1571,34 @@ class Interactive:
         return re.sub(r"\[Image #\d+\] ?", "", text)
 
     def paste_image(self) -> str | None:
-        data = inputs.clipboard_image()
-        if not data:
+        found = inputs.clipboard_image()
+        if not found:
             hint = " (Cmd+V pastes text)" if sys.platform == "darwin" else ""
             self.flash("No image on the clipboard" + hint)
             return None
-        token = self.add_image(data, "clipboard")
+        if isinstance(found, list):
+            return "".join(self.add_image_file(path) for path in found) or None
+        token = self.add_image(found, "clipboard")
         return token + " " if token else None
+
+    def add_image_file(self, path: Path) -> str:
+        try:
+            data = attachments.read(path)
+        except OSError as exc:
+            self.flash(f"{path.name} was not attached ({exc.strerror})")
+            return ""
+        token = self.add_image(data, path.name)
+        if not token:
+            return ""
+        self.image_paths[len(self.images)] = str(path)
+        return token + " "
 
     def on_paste(self, data: str) -> str:
         path = inputs.image_path(data, self.cwd)
         if path:
-            token = self.add_image(attachments.read(path), path.name)
+            token = self.add_image_file(path)
             if token:
-                self.image_paths[len(self.images)] = str(path)
-                return token + " "
+                return token
         lines = paste_lines(data)
         if len(data) > 1500 or lines > 20:
             n = len(self.pastes) + 1
