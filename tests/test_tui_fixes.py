@@ -6,6 +6,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -508,6 +510,89 @@ def test_a_drag_takes_the_cell_it_ends_on_and_a_click_takes_nothing():
     log.press(n, at + 2)
     assert log.selected() == ""
     assert not any(ch in log.plain(n) for ch in "\u2062\u2063\u2064")
+
+
+@pytest.fixture
+def full_screen(monkeypatch):
+    """The input under a log on a full screen, driven by what a terminal sends for the mouse: (drag, copied, area)."""
+    copied = []
+    monkeypatch.setattr(tui, "copy_to_clipboard", lambda text, output: copied.append(text))
+    monkeypatch.setattr(tui, "mouse_capture", [True])
+    log = tui.ScreenLog()
+    log.write("first line\n\nthird line\nlast line\n")
+    with create_pipe_input() as inp:
+        area = tui.InputArea(host(footer_parts=lambda: ("", None, "", "", ""), interrupt=lambda: None), commands={},
+                             files=lambda: [], history=InMemoryHistory(), style=None, input=inp, output=Sized(60, 20),
+                             log=log)
+        thread = threading.Thread(target=lambda: area.read("some typed words"), daemon=True)
+        thread.start()
+        wait_until(lambda: area.app.is_running and area.input_window.render_info is not None, what="the input")
+
+        def drag(*cells):
+            """Press on the first (column, row), move over the others and release on the last."""
+            (x, y), *over = [(x + 1, y + 1) for x, y in cells]
+            inp.send_text(f"\x1b[<0;{x};{y}M" + "".join(f"\x1b[<32;{x};{y}M" for x, y in over)
+                          + "\x1b[<0;{};{}m".format(*(over or [(x, y)])[-1]))
+        yield drag, copied, area
+        area.app.loop.call_soon_threadsafe(lambda: area.app.exit(result=""))
+        thread.join(10)
+
+
+def test_a_drag_that_ends_outside_the_log_still_copies(full_screen):
+    drag, copied, area = full_screen
+    drag((0, 0), (4, 2), (30, 19))                                         # released on the last row, the footer
+    wait_until(lambda: copied, what="the copy")
+    assert copied == ["first line\n\nthird line\nlast line"]
+
+
+def test_a_drag_over_an_empty_line_stays_on_that_line(full_screen):
+    drag, copied, area = full_screen
+    drag((0, 3), (3, 2), (5, 1))                                           # upwards, released on the empty line
+    wait_until(lambda: copied, what="the copy")
+    assert copied == ["\nthird line\nl"]                                   # not from the first line on
+
+
+def test_a_drag_in_the_input_copies_wherever_it_ends(full_screen):
+    drag, copied, area = full_screen
+    row = area.input_window.render_info._y_offset
+    drag((7, row), (10, row), (12, row))                                   # after the "› ": "typed"
+    wait_until(lambda: len(copied) == 1, what="the copy")
+    assert copied == ["typed"]
+    drag((6, row), (3, row - 3), (3, 1))                                   # released over the log
+    wait_until(lambda: len(copied) == 2, what="the second copy")
+    assert copied[1] == "some" and area.log.sel is None
+    time.sleep(0.4)                                                        # or the click is the second of a double one
+    drag((4, row))                                                         # a click copies nothing
+    drag((0, 0), (4, 0))
+    wait_until(lambda: len(copied) == 3, what="the log's copy")
+    assert copied[2] == "first" and area.buffer.text == "some typed words"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the Windows clipboard")
+def test_the_windows_clipboard_gets_the_text_and_nothing_before_it():
+    # in a window station of its own, which has its own clipboard: the person's is left alone
+    script = r"""
+import ctypes, sys
+from ctypes import wintypes as W
+u, k = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32")
+u.CreateWindowStationW.restype = u.GetClipboardData.restype = W.HANDLE
+u.CreateWindowStationW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, ctypes.c_void_p]
+u.SetProcessWindowStation.argtypes = [W.HANDLE]
+k.GlobalLock.restype, k.GlobalLock.argtypes = ctypes.c_void_p, [W.HANDLE]
+station = u.CreateWindowStationW(None, 0, 0x37F, None)
+assert station and u.SetProcessWindowStation(station), ctypes.get_last_error()
+from freehand import tui
+for text in ("git status", "привет\n— ✓ 😀", "x" * 100000):
+    assert tui.windows_copy(text)
+    assert u.OpenClipboard(None)
+    got = ctypes.wstring_at(k.GlobalLock(u.GetClipboardData(13)))
+    u.CloseClipboard()
+    assert got == text, ascii(got[:40])
+print("same")
+"""
+    env = {**os.environ, "PYTHONPATH": str(Path(tui.__file__).parents[1]), "PYTHONUTF8": "1"}
+    done = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == "same", done.stderr
 
 
 # ---- 14. /theme auto ----------------------------------------------------------------------------------------------- #

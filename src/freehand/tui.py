@@ -15,6 +15,7 @@ import sys
 import textwrap
 import threading
 import time
+from collections import defaultdict
 from typing import Any, Callable, Protocol
 
 from prompt_toolkit.application import Application
@@ -33,6 +34,7 @@ from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl, UIContent, UIControl
 from prompt_toolkit.layout.dimension import Dimension
+from prompt_toolkit.layout.mouse_handlers import MouseHandlers
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.layout.processors import (
     AfterInput,
@@ -584,7 +586,9 @@ class LogControl(UIControl):
             self.log.width = width
             self.log.on_width(width)
         lines = self.log.view(height)
-        return UIContent(get_line=lambda i: lines[i], line_count=len(lines))
+        # a cell after the text, as BufferControl has: without one an empty line has no cell for the mouse to be on,
+        # and prompt_toolkit reports the pane's first line instead
+        return UIContent(get_line=lambda i: [*lines[i], ("", " ")], line_count=len(lines))
 
     def mouse_handler(self, mouse_event: MouseEvent) -> Any:
         kind, at = mouse_event.event_type, mouse_event.position
@@ -606,21 +610,100 @@ class LogControl(UIControl):
         return False
 
 
+class DragSplit(HSplit):
+    """The full screen's parts one above the other, where a drag belongs to the part it began in: prompt_toolkit gives
+    every mouse event to the part under the pointer, so a button released over another part never ended the drag."""
+
+    def __init__(self, children: list[Any]) -> None:
+        super().__init__(children)
+        self.pressed: Any = None                       # where the left button went down, while it is held
+        self.drawn = MouseHandlers().mouse_handlers    # each cell's own handler, as last drawn
+
+    def write_to_screen(self, screen: Any, mouse_handlers: MouseHandlers, *args: Any, **kwargs: Any) -> None:
+        super().write_to_screen(screen, mouse_handlers, *args, **kwargs)
+        self.drawn = mouse_handlers.mouse_handlers
+        mouse_handlers.mouse_handlers = defaultdict(lambda: defaultdict(lambda: self.dispatch))
+
+    def dispatch(self, event: MouseEvent) -> Any:
+        kind, at = event.event_type, event.position
+        if kind == MouseEventType.MOUSE_DOWN:
+            self.pressed = at if event.button == MouseButton.LEFT else None
+        elif self.pressed is not None and (kind == MouseEventType.MOUSE_UP or (
+                kind == MouseEventType.MOUSE_MOVE and event.button == MouseButton.LEFT)):
+            at = self.pressed                          # a window takes a place outside it as its nearest line
+            if kind == MouseEventType.MOUSE_UP:
+                self.pressed = None
+        return self.drawn[at.y][at.x](event)
+
+
+class InputControl(BufferControl):
+    """The input: what a drag or a double click selects in it is copied, as in the log above it."""
+
+    on_copy: Callable[[str], None] = staticmethod(lambda text: None)
+
+    def mouse_handler(self, mouse_event: MouseEvent) -> Any:
+        result = super().mouse_handler(mouse_event)
+        if mouse_event.event_type == MouseEventType.MOUSE_UP and self.buffer.selection_state:
+            text = self.buffer.cut_tokens(self.buffer.document)[1].text      # type: ignore[attr-defined]
+            if text:
+                self.on_copy(text)
+        return result
+
+
+def windows_copy(text: str) -> bool:
+    """Put *text* on the Windows clipboard; False when another program keeps it open. Not with clip.exe: it needs a
+    byte order mark to read Unicode and leaves it in the text, where a pasted command then starts with it."""
+    import ctypes
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")    # type: ignore[attr-defined]
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HANDLE
+    kernel32.GlobalLock.argtypes = kernel32.GlobalUnlock.argtypes = kernel32.GlobalFree.argtypes = [wintypes.HANDLE]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    data = text.encode("utf-16-le", "surrogatepass") + b"\0\0"
+    for _ in range(10):                                # a clipboard manager holds it for a moment after each change
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        return False
+    try:
+        block = kernel32.GlobalAlloc(0x0002, len(data))                      # GMEM_MOVEABLE
+        at = kernel32.GlobalLock(block) if block else None
+        if not at:
+            return False
+        ctypes.memmove(at, data, len(data))
+        kernel32.GlobalUnlock(block)
+        user32.EmptyClipboard()
+        if user32.SetClipboardData(13, block):                               # CF_UNICODETEXT; the block is Windows' now
+            return True
+        kernel32.GlobalFree(block)
+        return False
+    finally:
+        user32.CloseClipboard()
+
+
 def copy_to_clipboard(text: str, output: Any) -> None:
-    """pbcopy, xclip or wl-copy (clip on Windows) when there is one; otherwise OSC 52, which asks the terminal itself
-    (also over ssh)."""
+    """The Windows clipboard, or pbcopy, xclip or wl-copy when there is one; otherwise OSC 52, which asks the terminal
+    itself (also over ssh)."""
     import base64
     import shutil
     import subprocess
-    windows = sys.platform == "win32"
-    for cmd in ([["clip"]] if windows else (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"])):
-        if shutil.which(cmd[0]) and not os.environ.get("SSH_CONNECTION"):
-            try:
-                # clip reads the console's code page unless the text starts with a UTF-16 byte order mark
-                subprocess.run(cmd, input=text.encode("utf-16" if windows else "utf-8"), timeout=2, check=True)
+    if not os.environ.get("SSH_CONNECTION"):
+        if sys.platform == "win32":
+            if windows_copy(text):
                 return
-            except (OSError, subprocess.SubprocessError):
-                break
+        else:
+            for cmd in (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"]):
+                if shutil.which(cmd[0]):
+                    try:
+                        subprocess.run(cmd, input=text.encode("utf-8"), timeout=2, check=True)
+                        return
+                    except (OSError, subprocess.SubprocessError):
+                        break
     output.write_raw("\x1b]52;c;" + base64.b64encode(text.encode()).decode() + "\x07")
     output.flush()
 
@@ -816,7 +899,8 @@ class InputArea:
         self.bar_origin = (0, 12)                          # where the footer's bar is: (column, cells)
         self.bar_kind = "wide"                             # meter.KINDS
         self.log = log
-        self.app = Application(layout=Layout(self._layout() if log is None else HSplit([log.window(), self._layout()]),
+        body = self._layout()
+        self.app = Application(layout=Layout(body if log is None else DragSplit([log.window(), body]),
                                              focused_element=self.input_window),
                                key_bindings=self._bindings(), style=style, erase_when_done=log is None,
                                full_screen=log is not None, refresh_interval=0.12, input=input, output=output,
@@ -828,7 +912,7 @@ class InputArea:
             def copied(text: str) -> None:
                 copy_to_clipboard(text, self.app.output)
                 self.flash(f"Copied {len(text)} characters", 2.0)
-            log.on_copy = copied
+            log.on_copy = self.input_window.content.on_copy = copied         # type: ignore[attr-defined]
         self.app.ttimeoutlen = 0.1            # a lone Esc acts at once; Esc then Enter still adds a line
         self.app.timeoutlen = 0.15            # (Esc is also the start of Esc-Enter: wait for that only briefly)
         threading.Thread(target=self._animate, daemon=True).start()
@@ -1343,7 +1427,7 @@ class InputArea:
                 return [("class:placeholder", "Write to the model; it reads this before its next step")]
             return [("class:placeholder", "Ask anything · / commands · @ files")]
 
-        control = BufferControl(buffer=self.buffer, input_processors=[ConditionalProcessor(
+        control = InputControl(buffer=self.buffer, input_processors=[ConditionalProcessor(
             AfterInput(placeholder), filter=Condition(lambda: not self.buffer.text)), ShellMark()])
         self.input_window = Window(control, height=Dimension(min=1, max=12), wrap_lines=True,
                                    get_line_prefix=prefix, dont_extend_height=True)
@@ -1624,7 +1708,7 @@ def _modal(parts: list[Any], kb: KeyBindings, *, style: Any, input: Any, output:
         event.app.renderer.clear()
 
     app: Application[Any] = Application(
-        layout=Layout(HSplit(parts if log is None else [log.window(), Window(height=1), *parts]),
+        layout=Layout(HSplit(parts) if log is None else DragSplit([log.window(), Window(height=1), *parts]),
                       focused_element=focus),
         key_bindings=kb, style=style, erase_when_done=log is None, full_screen=log is not None,
         mouse_support=Condition(lambda: log is not None and mouse_capture[0]), refresh_interval=refresh,
