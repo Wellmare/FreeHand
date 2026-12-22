@@ -17,7 +17,7 @@ from rich.console import Console
 from fakes import FakeResponses, call, developer_texts, load_runtime, make_session, say, transcript
 from repl_driver import Driver, wait_until
 from freehand import cli, session, ui
-from freehand.runtime import agent as runtime, progress
+from freehand.runtime import agent as runtime, osutil, progress
 
 
 # ---- turns ------------------------------------------------------------------------------------------------------------ #
@@ -352,7 +352,9 @@ def test_esc_stops_a_running_command_and_the_session_goes_on(tmp_path):
         assert time.time() - t0 < 5
         assert "Interrupted" in drv.out
         pid = int((tmp_path / "pid").read_text())
-        wait_until(lambda: subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode != 0,
+        # asked of bash: on Windows `$$` is Git Bash's own number for the process, and there is no ps outside it
+        alive = [osutil.find_bash(), "-c", f"kill -0 {pid}"]
+        wait_until(lambda: subprocess.run(alive, capture_output=True).returncode != 0,
                    what="the command's process to exit")
         drv.turn("ok, what happened?")
         drv.quit()

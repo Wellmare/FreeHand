@@ -193,6 +193,7 @@ def test_git_panel_operates_on_the_selected_symbolic_link(client):
     sid = create(client)
     cwd = client.hub.cwd
     git(cwd, "init", "-b", "main")
+    git(cwd, "config", "core.symlinks", "true")      # Git for Windows has it off, and restores a link as a text file
     target = cwd / "target.md"
     target.write_text("original\n")
     git(cwd, "add", "target.md")
@@ -222,6 +223,7 @@ def test_discard_retargeted_link_preserves_edit_to_its_new_target(client):
     sid = create(client)
     cwd = client.hub.cwd
     git(cwd, "init", "-b", "main")
+    git(cwd, "config", "core.symlinks", "true")      # Git for Windows has it off, and restores a link as a text file
     target = cwd / "second.txt"
     target.write_text("original\n")
     (cwd / "first.txt").write_text("first\n")

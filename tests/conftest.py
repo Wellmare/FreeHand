@@ -96,13 +96,27 @@ def pytest_runtest_makereport(item, call):
                 warnings.warn(f"Could not capture UI failure artifacts: {type(error).__name__}")
 
 
+@pytest.fixture(scope="session")
+def python3_folder(tmp_path_factory):
+    """A folder with a `python3` for bash, where Windows has none (python.org installs only python.exe); else None."""
+    import shutil
+    import sys
+    if os.name != "nt" or shutil.which("python3"):
+        return None
+    folder = tmp_path_factory.mktemp("python3")
+    (folder / "python3").write_text(f"#!/bin/sh\nexec '{sys.executable}' \"$@\"\n", encoding="utf-8", newline="\n")
+    return folder
+
+
 @pytest.fixture(autouse=True)
-def windows_test_runner(monkeypatch):
+def windows_test_runner(monkeypatch, python3_folder):
     """What a test runner on Windows lacks: a console (prompt_toolkit asks for the real one whenever an output is
-    not handed to it, as patch_stdout does), and a $SHELL, without which a terminal opens PowerShell where the tests
-    type sh."""
+    not handed to it, as patch_stdout does), a $SHELL, without which a terminal opens PowerShell where the tests
+    type sh, and the `python3` that commands in the tests call."""
     if os.name != "nt":
         return
+    if python3_folder:
+        monkeypatch.setenv("PATH", str(python3_folder), prepend=os.pathsep)
     from prompt_toolkit.output import DummyOutput
 
     from freehand.runtime import osutil
@@ -121,6 +135,11 @@ def isolated_home(tmp_path, monkeypatch):
     for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "FREEHAND_COPILOT_PYTHON"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)      # tests talk to fake servers only
+    # nor to the service, or with the headers, that the person's own Anthropic SDK settings name
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"):
+        monkeypatch.delenv(key, raising=False)
+    # fakes.load_runtime leaves it set, and `freehand mcp` would take the next test for a command of that session
+    monkeypatch.delenv("FREEHAND_SESSION", raising=False)
     # naming a session takes a model call of its own, which scripted fake servers do not expect; tests of it turn it on
     monkeypatch.setattr("freehand.session.auto_titles", lambda: False)
     # nor a model list fetched ahead of a picker (the tests of it turn it on); each test starts with none kept

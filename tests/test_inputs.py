@@ -94,7 +94,11 @@ def wsl_image(tmp_path, monkeypatch):
     path.parent.mkdir()
     path.write_bytes(PNG)
     calls = []
-    run = subprocess.run
+    run, existing = subprocess.run, inputs.existing
+
+    def local(raw, cwd):
+        # Windows would look for \\server on the network, for up to a minute; to Linux it is a name that is not there.
+        return None if raw.startswith(("\\\\", "//")) else existing(raw, cwd)
 
     def convert(args, **kwargs):
         if args[0] != "wslpath":
@@ -106,6 +110,7 @@ def wsl_image(tmp_path, monkeypatch):
 
     monkeypatch.setattr(inputs.sys, "platform", "linux")
     monkeypatch.setattr(inputs.subprocess, "run", convert)
+    monkeypatch.setattr(inputs, "existing", local)
     return path, calls
 
 
