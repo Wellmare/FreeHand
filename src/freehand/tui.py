@@ -54,7 +54,8 @@ SHORTCUTS = [("/", "commands"), ("@", "mention a file"), ("!", "shell command"),
              ("enter", "send"), ("alt+enter", "new line"), ("↑ ↓", "history"), ("ctrl+r", "search history"),
              ("ctrl+g", "edit in $EDITOR"), ("alt+p", "switch model"),
              ("esc", "stop the model"), ("esc esc", "rewind, or clear"), ("ctrl+o", "command output"),
-             ("ctrl+v", "paste an image"), ("pgup pgdn", "scroll"), ("ctrl+f", "search"),
+             ("alt+v" if sys.platform == "win32" else "ctrl+v", "paste an image"),
+             ("pgup pgdn", "scroll"), ("ctrl+f", "search"),
              ("alt+↑ ↓", "your messages"), ("ctrl+l", "redraw"), ("ctrl+d", "quit")]
 MENU_ROWS = 8
 OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -1237,7 +1238,13 @@ class InputArea:
         def _(event: Any) -> None:
             self.help_page += 1
 
+        # Terminals on Windows keep Ctrl-V for pasting text, so it never gets here: Alt-V does the same. With a
+        # Cyrillic layout on, that key sends its own letter.
         @kb.add("c-v", filter=typing)
+        @kb.add("escape", "v", filter=typing)
+        @kb.add("escape", "V", filter=typing)
+        @kb.add("escape", "м", filter=typing)
+        @kb.add("escape", "М", filter=typing)
         def _(event: Any) -> None:
             token = self.host.paste_image()
             if token:

@@ -5,7 +5,10 @@ import io
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
+import pytest
+from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
@@ -123,8 +126,20 @@ def test_replay_keeps_long_replies_and_pasted_context_tags(tmp_path):
     assert "not kept in the log" in buf.getvalue()
 
 
+@pytest.mark.parametrize("key", ["\x16", "\x1bv", "\x1bV", "\x1bм", "\x1bМ"])
+def test_ctrl_v_and_alt_v_paste_an_image_also_on_a_cyrillic_layout(key):
+    host = SimpleNamespace(busy=False, palette=style.PALETTES["dark"], footer_parts=lambda: ("m", None, "", "", ""),
+                           activity=lambda: [], interrupt=lambda: None, on_paste=lambda d: d,
+                           paste_image=lambda: "[Image #1] ", expand_last=lambda: None)
+    with create_pipe_input() as inp:
+        area = tui.InputArea(host, commands={}, files=None, history=InMemoryHistory(), style=STYLE, input=inp,
+                             output=DummyOutput())
+        inp.send_text(key + "look\r")
+        assert area.read() == "[Image #1] look"         # neither the letter nor an Esc is left over
+        assert not area.last_esc
+
+
 def test_no_image_hint_does_not_suggest_mac_shortcuts_on_windows(monkeypatch):
-    from types import SimpleNamespace
     messages = []
     monkeypatch.setattr(inputs, 'clipboard_image', lambda: None)
     monkeypatch.setattr(ui, 'sys', SimpleNamespace(platform='win32'))
