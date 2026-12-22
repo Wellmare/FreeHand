@@ -339,9 +339,13 @@ def validate_advanced(values: dict) -> None:
             endpoint(value)
         elif key == "gateway":
             require(isinstance(value, dict)
-                    and set(value) <= {"api_base", "api_key_env", "accounts", "anthropic_api_base"},
-                    "Gateway uses api_base, api_key_env, accounts and optional anthropic_api_base.")
+                    and set(value) <= {"api_base", "api_key_env", "accounts", "anthropic_api_base", "routes"},
+                    "Gateway uses api_base, api_key_env, accounts and optional anthropic_api_base and routes.")
             endpoint(value.get("api_base"))
+            try:
+                session.check_routes(value.get("routes"))
+            except ValueError as exc:
+                raise WorkbenchError(str(exc)) from None
             if "anthropic_api_base" in value:
                 endpoint(value["anthropic_api_base"])
             accounts = value.get("accounts", {})

@@ -43,7 +43,7 @@ from rich.text import Text
 from freehand import (__version__, attachments, brand, cli, connections, export, hooks, inputs, meter, session,
                       style, tui, usercommands)
 from freehand.runtime import auth, osutil, providers
-from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part, plan_signs
+from freehand.runtime.agent import SHELLS, Agent, Cancelled, SessionBusy, image_part, plan_signs
 from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
 from freehand.terminal_theme import TerminalTheme
 
@@ -677,7 +677,7 @@ class Renderer:
         """What the model is doing right now, for the activity line: the reasoning step under way by its title,
         else writing, running a command, or thinking. A call tried again counts down to its next attempt and says
         why; a call nothing has come back for yet says it waits for the server (no model thinks without a byte)."""
-        if self.tool and self.tool[0] == "bash":
+        if self.tool and self.tool[0] in SHELLS:
             return "Running"
         if self.retrying:
             left = math.ceil(self.retry_until - time.time())
@@ -1017,7 +1017,7 @@ class Renderer:
     def header_parts(self, name: str, args: dict[str, Any], room: int) -> list[tuple[str, str]]:
         """A tool call as (style, text) pieces that fit in *room* cells: $ and the command (its first line, cut
         where the room ends), or the tool's name and arguments."""
-        if name == "bash":
+        if name in SHELLS:
             lines = clean(args.get("command", "")).strip().splitlines() or [""]
             notes = []
             if len(lines) > 1:
@@ -1050,7 +1050,7 @@ class Renderer:
     def tool_start(self, name: str, args: dict[str, Any]) -> None:
         self.close_line()
         self.tool, self.phase, self.phase_t0 = (name, args), "tool", time.time()
-        if self.live and name == "bash":
+        if self.live and name in SHELLS:
             g = self.group
             if g is None:
                 self.gap("tool")
@@ -1066,14 +1066,14 @@ class Renderer:
             return
         self.gap("tool")
         self.c.print(Deferred(lambda: self.header(name, args)))
-        if name == "bash":
+        if name in SHELLS:
             self.spinner.start("running")
 
     def tool_end(self, name: str, args: dict[str, Any], result: str) -> None:
         self.spinner.stop()
         self.tool, self.phase, self.phase_t0 = None, "thinking", time.time()
         self.tool_file, self.heard = None, True
-        if name == "bash" and self.live and self.group:
+        if name in SHELLS and self.live and self.group:
             g = self.group
             running = [c for c in g.calls if c["result"] is None]
             if running:
@@ -1082,7 +1082,7 @@ class Renderer:
             self.last_output = (Deferred(lambda: self.header(name, args, Text(status, style="dim" if ok else "err"))),
                                 result)
             g.block.changed()
-        elif name == "bash":
+        elif name in SHELLS:
             body, ok, status = bash_parts(result)
             head = Deferred(lambda: self.header(name, args, Text(status, style="dim" if ok else "err")))
             if self.live:
@@ -1476,7 +1476,7 @@ class Interactive:
         out += shimmer(doing if doing.endswith("…") else doing + "…", now, p, r.theme)
         out.append(("class:dim", tail))
         tool, started = r.tool, r.phase_t0
-        if tool and tool[0] == "bash":
+        if tool and tool[0] in SHELLS:
             clock = " · " + tui.duration(now - started)
             first = (str(tool[1].get("command", "")).strip().splitlines() or [""])[0]
             out += [("class:rule", "\n" + PIPE + "  "), ("class:shell", "$ "),

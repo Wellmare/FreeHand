@@ -896,6 +896,8 @@ function liveLabel() {
   return view.state?.stopping ? "Stopping…" : liveDescription() || "Working";
 }
 
+const SHELLS = ["bash", "powershell"];
+
 function addTool(name, args) {
   const box = step("tool", "running");
   const run = box.parentNode;
@@ -904,10 +906,10 @@ function addTool(name, args) {
     run.open = true;
   }
   const summary = el("summary");
-  const description = name === "bash" ? toolDescription(args) : "";
+  const description = SHELLS.includes(name) ? toolDescription(args) : "";
   const cmd = el("span", description ? "cmd description" : "cmd");
   if (description) cmd.textContent = description;
-  else if (name === "bash") cmd.append(icon("prompt"), String(args.command ?? ""));
+  else if (SHELLS.includes(name)) cmd.append(icon("prompt"), String(args.command ?? ""));
   else cmd.textContent = `${name} ${JSON.stringify(args)}`;
   const status = el("span", "status", "running");
   summary.append(cmd, status);

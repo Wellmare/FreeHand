@@ -65,6 +65,11 @@ def test_no_keepalive_for_a_short_command_or_when_turned_off(tmp_path, monkeypat
     assert srv.keepalives == []
 
 
+def test_a_one_hour_cache_outlives_the_command_and_is_not_refreshed(tmp_path, monkeypatch):
+    srv, h = run(tmp_path, monkeypatch, [[tool_use("bash", 1, command="sleep 1")], [text("done")]], cache_ttl="1h")
+    assert srv.keepalives == [] and "cache_keepalives" not in meta(h)
+    assert '"ttl": "1h"' in json.dumps(srv.requests[1])
+
 def test_a_prompt_too_short_to_be_cached_is_not_refreshed_and_not_counted_as_a_miss(tmp_path, monkeypatch):
     srv = FakeAnthropic([[tool_use("bash", 1, command="sleep 0.8")], [tool_use("bash", 2, command="sleep 0.8")],
                          [text("done")]],

@@ -131,15 +131,66 @@ def bash_argv(shell: str, command: str, env: dict[str, str], login: bool = True)
     return _eval_argv(shell, flag, command, env)
 
 
-def _eval_argv(shell: str, flag: str, command: str, env: dict[str, str]) -> list[str]:
+def _carry(command: str, env: dict[str, str]) -> bool:
+    """Put *command* into *env*, or into a file named there when it is too long for a variable; whether it fit."""
     if len(command.encode("utf-16-le", "surrogatepass")) // 2 <= _ENV_VALUE_MAX:
         env[COMMAND_ENV] = command
-        return [shell, flag, _EVAL]
+        return True
     fd, name = tempfile.mkstemp(prefix="freehand-command-", suffix=".sh")
     with os.fdopen(fd, "wb") as f:
         f.write(command.encode("utf-8", "surrogateescape"))
     env[COMMAND_ENV + "_FILE"] = name.replace("\\", "/")
-    return [shell, flag, _EVAL_FILE]
+    return False
+
+
+def _eval_argv(shell: str, flag: str, command: str, env: dict[str, str]) -> list[str]:
+    return [shell, flag, _EVAL if _carry(command, env) else _EVAL_FILE]
+
+
+# ---- PowerShell ---------------------------------------------------------------------------------------------------- #
+POWERSHELL_ENV = "FREEHAND_POWERSHELL"
+NO_POWERSHELL = ("no PowerShell was found. Install PowerShell 7 (https://aka.ms/powershell), or set "
+                 f"{POWERSHELL_ENV} to the full path of pwsh")
+# Output is UTF-8 without colour codes. The command's own success decides the exit code, as in bash: the exit code of
+# the program that failed last, 1 for a failed cmdlet, 0 otherwise. The newline before the last statement keeps a
+# comment that ends the command from swallowing it.
+_POWERSHELL = """\
+$ProgressPreference = 'SilentlyContinue'
+try { [Console]::OutputEncoding = [Console]::InputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false) } catch {}
+if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }
+if ($env:__FREEHAND_COMMAND_FILE) {
+  $__fh = [IO.File]::ReadAllText($env:__FREEHAND_COMMAND_FILE); [IO.File]::Delete($env:__FREEHAND_COMMAND_FILE)
+} else { $__fh = $env:__FREEHAND_COMMAND }
+[Environment]::SetEnvironmentVariable('__FREEHAND_START', $null)
+[Environment]::SetEnvironmentVariable('__FREEHAND_COMMAND', $null)
+[Environment]::SetEnvironmentVariable('__FREEHAND_COMMAND_FILE', $null)
+try { [void][scriptblock]::Create($__fh); $__fh = [scriptblock]::Create($__fh + "`n`$global:__fh_ok = `$?") }
+catch { [Console]::Error.WriteLine($_.Exception.InnerException.Message); exit 1 }
+$global:LASTEXITCODE = 0
+$global:__fh_ok = $false
+. $__fh
+if ($global:__fh_ok) { exit 0 }
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+exit 1
+"""
+
+
+def find_powershell() -> str | None:
+    """The PowerShell commands run in, or None: FREEHAND_POWERSHELL when set, else PowerShell 7, else the Windows
+    PowerShell 5.1 that every Windows has."""
+    named = os.environ.get(POWERSHELL_ENV)
+    if named:
+        return named if Path(named).is_file() else None
+    return shutil.which("pwsh") or (shutil.which("powershell") if WINDOWS else None)
+
+
+def powershell_argv(shell: str, command: str, env: dict[str, str]) -> list[str]:
+    """The arguments that make PowerShell run *command*; *env* is the environment it will be started with. The
+    command travels as it does to Git Bash (see bash_argv), so no quoting rule of a command line touches it."""
+    _carry(command, env)
+    env["__FREEHAND_START"] = _POWERSHELL    # not -EncodedCommand: with it, 5.1 writes errors as XML (CLIXML)
+    return [shell, "-NoLogo", "-NoProfile", "-NonInteractive", *(["-ExecutionPolicy", "Bypass"] if WINDOWS else []),
+            "-Command", ". ([scriptblock]::Create($env:__FREEHAND_START))"]
 
 
 # ---- a command and everything it starts ---------------------------------------------------------------------------- #

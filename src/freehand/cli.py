@@ -1062,11 +1062,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         row(None, "git", "not found (/undo snapshots disabled)")
     # 2. Shell
-    shell_bin = osutil.find_bash()
-    row(bool(shell_bin), "shell", shell_bin or (
-        osutil.NO_BASH if sys.platform == "win32" else "neither bash nor sh found on PATH"))
-    # 3. Credentials & private file permissions
     cfg = session.new_config(Path.cwd(), interactive=True)
+    offered = runtime.shells(cfg)
+    if "bash" in offered:
+        shell_bin = osutil.find_bash()
+        row(bool(shell_bin), "shell", shell_bin or (
+            osutil.NO_BASH if sys.platform == "win32" else "neither bash nor sh found on PATH"))
+    if "powershell" in offered:
+        shell_bin = osutil.find_powershell()
+        row(bool(shell_bin), "powershell", shell_bin or osutil.NO_POWERSHELL)
+    # 3. Credentials & private file permissions
+    if cfg.get("cache_ttl") and cfg["provider"] != "anthropic":
+        row(None, "cache_ttl", f"has no effect: {cfg.get('model')} takes the {cfg['provider']} API, not anthropic")
     prob = session.credentials_problem(cfg)
     row(prob is None, "credentials",
         "configured" if prob is None else "not configured — run `freehand login` or set an API key")
@@ -1271,10 +1278,17 @@ def utf8_when_redirected() -> None:
 
 
 def windows_problem(command: str | None) -> str | None:
-    """Why this command cannot run on Windows as it is, or None. A session's commands run in Git Bash, so starting one
-    without it would leave the model with a tool that only fails; the commands that start none still work."""
-    if command in (None, "check", "acp") and osutil.find_bash() is None:
+    """Why this command cannot run on Windows as it is, or None. A session's commands run in Git Bash (or PowerShell,
+    with the `shells` setting), so starting one without it would leave the model with a tool that only fails; the
+    commands that start none still work."""
+    if command not in (None, "check", "acp"):
+        return None
+    from freehand import session
+    offered = runtime.shells(session.load_settings())
+    if "bash" in offered and osutil.find_bash() is None:
         return f"Freehand runs the model's commands in Git Bash, and {osutil.NO_BASH}."
+    if "powershell" in offered and osutil.find_powershell() is None:
+        return f"The `shells` setting offers the model PowerShell, and {osutil.NO_POWERSHELL}."
     return None
 
 

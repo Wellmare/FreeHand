@@ -18,7 +18,7 @@ from typing import Any, Iterator
 
 from freehand import modelmetadata, safepath
 from freehand.runtime import auth, imagefiles, osutil, providers
-from freehand.runtime.agent import DEFAULT_CONFIG, base_model
+from freehand.runtime.agent import DEFAULT_CONFIG, SHELLS, base_model, shells
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
 DEFAULT_MODEL = "gpt-6.1-sol"
@@ -38,7 +38,8 @@ DISPLAY_NOTE = ("\n## Displaying images\n\n"
 # Appended to the system prompt in interactive sessions only; headless runs use prompt.md unchanged.
 INTERACTIVE_NOTE = ("\nThis is an interactive session with a person. A reply without a tool call ends your turn and is "
                     "shown to them; their next message continues the session.\n")
-USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env", "bash_timeout_s", "request_extra",
+USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env", "bash_timeout_s", "shells",
+                 "request_extra",
                  "shell_environment_policy", "retry_budget_s", "request_max_retries", "stream_max_retries",
                  "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction", "progress_updates",
                  "next_question", "send_reasoning", "image_max_bytes",
@@ -175,6 +176,7 @@ def read_settings() -> dict[str, Any]:
     from freehand.runtime.compaction import validate
     try:
         validate(data.get("compaction"))
+        check_routes(data["gateway"].get("routes") if isinstance(data.get("gateway"), dict) else None)
     except ValueError as exc:
         raise SettingsError(f"{path}: {exc}") from None
     return data
@@ -197,19 +199,40 @@ def gateway() -> dict[str, Any] | None:
     return gw if isinstance(gw, dict) and gw.get("api_base") else None
 
 
+GATEWAY_APIS = (providers.RESPONSES, providers.ANTHROPIC, providers.CHAT)
+
+
+def check_routes(routes: Any) -> None:
+    """ValueError when a gateway's `routes` is not {model pattern: API}."""
+    if routes is None:
+        return
+    if not isinstance(routes, dict) or not all(isinstance(k, str) and k for k in routes):
+        raise ValueError('gateway.routes must map model patterns to APIs, e.g. {"Anthropic/*": "anthropic"}.')
+    for pattern, api in routes.items():
+        if api not in GATEWAY_APIS:
+            raise ValueError(f"gateway.routes[{pattern!r}] must be one of {', '.join(GATEWAY_APIS)}, not {api!r}.")
+
+
+def gateway_api(model: str, gw: dict[str, Any]) -> str:
+    """The API *model* takes through the gateway: the first pattern of gw["routes"] that matches its name ("*" is
+    any text), whatever the case. Only a gateway without a matching route is guessed at from the name: "claude-" is
+    the Messages API, "gemini-" Chat Completions (some gateways serve it only there), the rest the Responses API."""
+    for pattern, api in (gw.get("routes") or {}).items():
+        if re.fullmatch(".*".join(map(re.escape, pattern.split("*"))), model, re.I | re.S):
+            return api
+    return (providers.ANTHROPIC if "claude-" in model else providers.CHAT if "gemini-" in model
+            else providers.RESPONSES)
+
+
 def gateway_route(model: str, gw: dict[str, Any]) -> dict[str, Any]:
-    """Provider settings for *model* through the gateway: Claude models (a name containing "claude-") take the
-    Messages API at the base without /v1 (the SDK adds it), or at gw["anthropic_api_base"]; Gemini models (a name
-    containing "gemini-") Chat Completions at the base, since some gateways serve them only there; the rest the
-    Responses API. gw["accounts"] (prefix -> account) goes along: the runtime pins those models to that account."""
-    base = str(gw["api_base"]).rstrip("/")
-    route = {"api_key_env": gw.get("api_key_env"), "auth": "api_key", "accounts": gw.get("accounts")}
-    if "claude-" in model:
-        return {"provider": providers.ANTHROPIC, **route,
-                "api_base": gw.get("anthropic_api_base") or (base[:-3] if base.endswith("/v1") else base)}
-    if "gemini-" in model:
-        return {"provider": providers.CHAT, "api_base": base, **route}
-    return {"provider": providers.RESPONSES, "api_base": base, **route}
+    """Provider settings for *model* through the gateway: its API (gateway_api), and the address. The Messages API is
+    at the base without /v1 (the SDK adds it), or at gw["anthropic_api_base"]; the others are at the base.
+    gw["accounts"] (prefix -> account) goes along: the runtime pins those models to that account."""
+    api, base = gateway_api(model, gw), str(gw["api_base"]).rstrip("/")
+    if api == providers.ANTHROPIC:
+        base = gw.get("anthropic_api_base") or (base[:-3] if base.endswith("/v1") else base)
+    return {"provider": api, "api_base": base, "api_key_env": gw.get("api_key_env"), "auth": "api_key",
+            "accounts": gw.get("accounts")}
 
 
 @contextlib.contextmanager
@@ -908,7 +931,7 @@ def export_markdown(d: Path, max_output_lines: int = 60) -> str:
             out += ["## Model", "", str(ev["text"]), ""]
         elif kind == "tool_call":
             args = export._args(str(ev.get("args") or ""), known)
-            if ev.get("tool") == "bash":
+            if ev.get("tool") in SHELLS:
                 out += [f"{fence}console", f"$ {args.get('command', '')}"]
                 open_console = True
             elif ev.get("tool") == "apply_patch":
@@ -917,7 +940,7 @@ def export_markdown(d: Path, max_output_lines: int = 60) -> str:
                 out += [f"**Finished:** {args.get('summary', '')}", ""]
             else:
                 out += [f"`{ev.get('tool')}` {json.dumps(args)}", ""]
-        elif kind == "tool_result" and ev.get("tool") == "bash":
+        elif kind == "tool_result" and ev.get("tool") in SHELLS:
             if not open_console:
                 out += [f"{fence}console"]
             text = ""
@@ -1026,7 +1049,8 @@ def environment(cwd: Path) -> str:
     system = platform.system()
     os_name = f"macOS {platform.mac_ver()[0]}" if system == "Darwin" else f"{system} {platform.release()}"
     shell = Path(os.environ.get("SHELL") or "sh").name
-    lines = [f"cwd: {cwd}", f"os: {os_name} ({platform.machine()})", f"shell: {shell} (commands run in bash -lc)",
+    runs = " or ".join({"bash": "bash -lc", "powershell": "PowerShell"}[s] for s in shells(load_settings()))
+    lines = [f"cwd: {cwd}", f"os: {os_name} ({platform.machine()})", f"shell: {shell} (commands run in {runs})",
              f"date: {time.strftime('%Y-%m-%d')}"]
     root = git_root(cwd)
     if root:

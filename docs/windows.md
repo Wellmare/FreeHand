@@ -86,6 +86,18 @@ Change to your project folder and run `freehand` for the terminal interface or `
   `.\install.ps1`. If you built Desktop locally, rebuild it. Desktop offers manual downloads only when there is
   a matching official Windows installer; it does not replace a running installation.
 
+## PowerShell
+
+The model has one tool, bash. To give it PowerShell as well, or instead, add to `%USERPROFILE%\.freehand\config.json`:
+
+```json
+{"shells": ["bash", "powershell"]}
+```
+
+It applies to new sessions. Commands run in PowerShell 7 (`pwsh`) when it is installed, else in Windows PowerShell 5.1,
+without your profile; `FREEHAND_POWERSHELL` names another one. With `["powershell"]` alone Git Bash is not needed for the
+model's commands; hooks and `!command` still use it.
+
 ## Stopping a command
 
 A command and everything it started are ended together when you stop a turn or when the command's time runs out,

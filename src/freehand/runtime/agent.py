@@ -177,8 +177,9 @@ def cached_pricing(model: str) -> dict[str, Any] | None:
 def base_model(model: Any) -> str:
     """The model's own name without a gateway or provider prefix, for the built-in tables: gw-gpt-6-astra ->
     gpt-6-astra, deepseek/deepseek-reasoner -> deepseek-reasoner, my-gateway-claude-opus-5-5 -> claude-opus-5-5,
-    Anthropic/claude-opus-5-5[1m] -> claude-opus-5-5 (a gateway's variant marker, here the 1M-token window)."""
-    name = str(model or "").split("@", 1)[0]
+    Anthropic/claude-opus-5-5[1m] -> claude-opus-5-5 (a gateway's variant marker, here the 1M-token window),
+    Anthropic/opus-5.5 -> claude-opus-5-5."""
+    name = _providers.claude_name(str(model or "").split("@", 1)[0])
     slug = re.sub(r"\[[^\]]*\]$", "", name.rsplit("/", 1)[-1].split(":", 1)[0])
     low = slug.lower()
     if low in PRICING:
@@ -206,6 +207,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "keep_reasoning_items": True,
     "compaction": dict(_compaction.DEFAULTS),
     "workdir": "/app",
+    "shells": ["bash"],
     "bash_timeout_s": 120,
     "cache_keepalive_s": 240,
     "cache_keepalive_max": None,
@@ -245,6 +247,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "parallel_tool_calls": "whether the model may emit several tool calls in one turn (they run in order)",
         "keep_reasoning_items": "keep encrypted reasoning items in the transcript (continuity of reasoning across turns)",
         "workdir": "cwd of bash and the base for relative paths",
+        "shells": "the tools you have: bash, powershell or both",
         "bash_timeout_s": "default seconds before a bash command is killed (bash may pass timeout_s per call)",
         "cache_keepalive_s": "anthropic: while a command runs, refresh the prompt cache this many seconds after the "
                              "last request began, so that a wait longer than the cache's five-minute lifetime does "
@@ -278,13 +281,24 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
 }
 
-def tool_specs(user: str = "root", *, interactive: bool = True) -> list[dict[str, Any]]:
-    """The one tool, bash. Its description names the account commands run as (root in most task containers)."""
-    specs = _tool_specs(user)
+SHELLS = ("bash", "powershell")        # what config "shells" may name; each is a tool of the same name
+
+
+def shells(cfg: dict[str, Any]) -> list[str]:
+    """The shells the model gets a tool for: bash alone unless the person's setting says otherwise."""
+    asked = cfg.get("shells")
+    asked = [asked] if isinstance(asked, str) else asked if isinstance(asked, list) else []
+    return [s for s in SHELLS if s in asked] or ["bash"]
+
+
+def tool_specs(user: str = "root", *, interactive: bool = True,
+               names: tuple[str, ...] | list[str] = ("bash",)) -> list[dict[str, Any]]:
+    """The tool, bash (or the shells in *names*). Its description names the account commands run as (root in most
+    task containers)."""
+    specs = [spec for spec in _tool_specs(user) if spec["name"] in names]
     if not interactive:
         return specs
-    params = specs[0]["parameters"]
-    params["properties"]["description"] = {
+    described = {
         "type": "string",
         "description": (
             "Required: a clear, concise description of what this command does, in active voice and in the "
@@ -301,7 +315,9 @@ def tool_specs(user: str = "root", *, interactive: bool = True) -> list[dict[str
             "curl -s url | jq '.data[]' → 'Fetch JSON from URL and extract data array elements'."
         ),
     }
-    params["required"].append("description")
+    for spec in specs:
+        spec["parameters"]["properties"]["description"] = described
+        spec["parameters"]["required"].append("description")
     return specs
 
 
@@ -314,6 +330,25 @@ def _tool_specs(user: str) -> list[dict[str, Any]]:
             f"Run a bash command (bash -lc) as {user} in the workdir from config.json. Returns combined stdout+stderr and the "
             "exit code; the process group is killed after timeout_s seconds (default from config.json). For a job that "
             "should keep running, start it detached and log to a file: nohup CMD > LOG 2>&1 &  then read LOG later."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string"},
+                "timeout_s": {"type": "integer", "description": "seconds before the command is killed"},
+            },
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
+        "name": "powershell",
+        "description": (
+            f"Run a PowerShell command as {user} in the workdir from config.json, in a new process without the profile. "
+            "Returns combined stdout+stderr and the exit code; the process tree is killed after timeout_s seconds "
+            "(default from config.json). For a job that should keep running, start it detached and log to a file: "
+            "Start-Process -WindowStyle Hidden PROGRAM -ArgumentList ARGS -RedirectStandardOutput LOG  then read LOG later."
         ),
         "parameters": {
             "type": "object",
@@ -373,7 +408,7 @@ def image_part(data: bytes) -> dict[str, Any] | None:
             "detail": "auto"}
 
 
-REQUIRED_ARGS = {"bash": ("command",)}
+REQUIRED_ARGS = {name: ("command",) for name in SHELLS}
 NO_RESULT = "[harness] this tool call has no result: the agent process stopped before it returned"
 # The APIs' answers to a tool call without a result (Messages, Responses, Chat Completions).
 UNPAIRED = re.compile(r"`tool_use` ids were found without `tool_result` blocks|No tool output found for function call|"
@@ -388,9 +423,9 @@ def invalid_arguments(name: str | None, args: Any) -> str | None:
     missing = [k for k in REQUIRED_ARGS.get(str(name), ()) if not isinstance(args.get(k), str)]
     if missing:
         return f"{name}: missing or invalid argument(s) {', '.join(missing)}; nothing was run. Received: {json.dumps(args)[:500]}"
-    t = args.get("timeout_s") if name == "bash" else None
+    t = args.get("timeout_s") if name in SHELLS else None
     if t is not None and not (isinstance(t, (int, float)) or (isinstance(t, str) and t.strip().isdigit())):
-        return "bash: timeout_s must be a number of seconds; nothing was run"
+        return f"{name}: timeout_s must be a number of seconds; nothing was run"
     return None
 
 
@@ -783,7 +818,7 @@ class Agent:
 
     @property
     def tools(self) -> list[dict[str, Any]]:
-        return tool_specs(self.user, interactive=self._interactive)
+        return tool_specs(self.user, interactive=self._interactive, names=shells(self.cfg))
 
     # ---- files -------------------------------------------------------------------------------------------------- #
     def log(self, msg: str) -> None:
@@ -945,6 +980,10 @@ class Agent:
         # the API whose format transcript.json is in.
         self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
                        .replace("{image_part}", self.provider.image_part))
+        names = shells(self.cfg)
+        if names != ["bash"]:
+            line = f"Tool{'s' * (len(names) > 1)}: {', '.join(names)}."
+            self.prompt = re.sub(r"(?m)^Tool: bash\.(?=\r?$)", line, self.prompt, count=1)
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
 
@@ -1590,7 +1629,8 @@ class Agent:
     def out_path(self, k: int) -> Path:
         return self.out_dir / f"t{self.meta['turn']:03d}_c{k}.txt"
 
-    def tool_bash(self, args: dict[str, Any], k: int) -> str:
+    def tool_bash(self, args: dict[str, Any], k: int, name: str = "bash") -> str:
+        """Run a command in the shell *name* (SHELLS)."""
         gate = self.tools_gate
         while gate is not None and not gate.wait(0.2):   # no command before the snapshot it could be undone to
             self._check_cancel()
@@ -1600,9 +1640,9 @@ class Agent:
         try:
             timeout = int(float(raw_timeout))
         except (TypeError, ValueError):
-            return f"bash: timeout_s must be a number of seconds, got {json.dumps(raw_timeout)[:200]}; the command was not run"
+            return f"{name}: timeout_s must be a number of seconds, got {json.dumps(raw_timeout)[:200]}; the command was not run"
         if timeout < 1 or timeout > 86400:
-            return f"bash: timeout_s must be between 1 and 86400 seconds, got {timeout}; the command was not run"
+            return f"{name}: timeout_s must be between 1 and 86400 seconds, got {timeout}; the command was not run"
         cwd = self.cfg.get("workdir") or "/app"
         Path(cwd).mkdir(parents=True, exist_ok=True)
         outfile = self.out_path(k)
@@ -1611,9 +1651,12 @@ class Agent:
         if self.pre_bash_hook:
             blocked = self.pre_bash_hook(cmd)
             if blocked:
-                return f"bash: blocked by hook: {blocked}"
+                return f"{name}: blocked by hook: {blocked}"
         t1 = now()
-        shell = _osutil.find_bash()
+        powershell = name == "powershell"
+        shell = _osutil.find_powershell() if powershell else _osutil.find_bash()
+        if shell is None and powershell:
+            return f"powershell: {_osutil.NO_POWERSHELL}; the command was not run"
         if shell is None:
             if _osutil.WINDOWS:
                 return f"bash: {_osutil.NO_BASH}; the command was not run"
@@ -1621,8 +1664,11 @@ class Agent:
         with open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
-            env = _osutil.bash_env(env)
-            argv = _osutil.bash_argv(shell, cmd, env)
+            if powershell:
+                argv = _osutil.powershell_argv(shell, cmd, env)
+            else:
+                env = _osutil.bash_env(env)
+                argv = _osutil.bash_argv(shell, cmd, env)
             p = _osutil.popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
                               stdin=subprocess.DEVNULL, env=env)
             with self._cancel_lock:
@@ -1663,7 +1709,7 @@ class Agent:
         prefix = f"$ {cmd}\n"
         text = text[len(prefix):] if text.startswith(prefix) else text
         self.meta["bash_calls"] += 1
-        self.journal("tool_result", tool="bash", exit_code=rc, killed=killed, duration_s=round(dur, 1), chars=len(text), output=str(outfile))
+        self.journal("tool_result", tool=name, exit_code=rc, killed=killed, duration_s=round(dur, 1), chars=len(text), output=str(outfile))
         shown = truncate_middle(text, int(self.cfg.get("tool_output_max_chars") or 40000), str(outfile))
         tail = f"[killed after {timeout}s timeout]" if killed else f"[exit {rc}, {dur:.1f}s]"
         return (shown.rstrip("\n") + "\n" if shown.strip() else "") + tail
@@ -1671,6 +1717,8 @@ class Agent:
     def _wait_command(self, p: subprocess.Popen, timeout: int) -> int:
         deadline = time.monotonic() + timeout
         interval = self.cfg.get("cache_keepalive_s")
+        if self.cfg.get("cache_ttl") == "1h":   # it outlives the command; a refresh would only cost another read
+            interval = None
         if not self._last_wire or type(interval) not in (int, float) or not 0 < interval < 300:
             return _osutil.wait(p, timeout=timeout)
         rates = self._rates(self.meta["last_context_tokens"])
@@ -2040,13 +2088,13 @@ class Agent:
                     result = call.get("invalid") or invalid_arguments(name, args)
                 m["tool_calls"] += 1
                 self.journal("tool_call", tool=name, args=json.dumps(args, ensure_ascii=False))   # whole: replay and traces need it
-                # output: where a bash command's output is being written, for a display to show it as it comes
+                # output: where a command's output is being written, for a display to show it as it comes
                 self.observe("tool_start", name=name, args=args,
-                             output=str(self.out_path(k)) if name == "bash" and result is None else None)
+                             output=str(self.out_path(k)) if name in SHELLS and result is None else None)
                 if result is None:
                     try:
-                        if name == "bash":
-                            result = self.tool_bash(args, k)
+                        if name in shells(self.cfg):
+                            result = self.tool_bash(args, k, name)
                         else:
                             result = f"unknown tool {name}"
                     except Cancelled:

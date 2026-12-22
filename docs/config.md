@@ -35,7 +35,9 @@ replaced by defaults and never written over.
 | `request_extra` | an object | none | `openai-chat` only: extra fields for every request |
 | `mid_turn_steering` | `auto`, `true`, `false` | `auto` | send a message typed while the model works into its running response (Responses WebSocket mode); `auto`: the GPT-6 family at `api.openai.com`, in interactive sessions (see [usage](usage.md#steering-a-running-response)) |
 | `bash_timeout_s` | seconds | `120` | how long a command runs when the model does not say |
-| `cache_keepalive_s` | seconds | `240` | Anthropic cache refresh interval during commands; `0` or `null` disables it |
+| `shells` | list of `bash`, `powershell` | `["bash"]` | the shells the model gets a tool for, in new sessions; see [Windows](windows.md#powershell) |
+| `cache_ttl` | `5m`, `1h` or `null` | `null` | `anthropic` only: prompt-cache lifetime; `null` is the API's own (5 minutes). Writing to a `1h` cache costs 2x the input price instead of 1.25x |
+| `cache_keepalive_s` | seconds | `240` | Anthropic cache refresh interval during commands; `0` or `null` disables it, and `cache_ttl` `1h` needs none |
 | `cache_keepalive_max` | count or `null` | `null` | optional cap on refreshes per command |
 | `instruction_fallbacks` | list of file names | `["CLAUDE.md"]` | in a trusted folder, a directory with no `AGENTS.md` reads the first of these that exists instead; never both. `[]` turns it off |
 | `request_max_retries` | 0–100 | `4` | retries for HTTP 5xx and failed request connections |

@@ -1167,10 +1167,16 @@ SYSTEM_MESSAGES = ("claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claud
 
 
 def claude_name(model: Any) -> str:
-    """The Claude model name inside a gateway's (my-gateway-claude-opus-5-5 -> claude-opus-5-5)."""
+    """The Claude model name inside a gateway's (my-gateway-claude-opus-5-5 -> claude-opus-5-5), in Anthropic's own
+    spelling when the gateway has another (Anthropic/opus-5.5 -> claude-opus-5-5)."""
     name = str(model or "")
     i = name.find("claude-")
-    return name[i:] if i >= 0 else name
+    name = name[i:] if i >= 0 else name
+    m = re.match(r"(?:claude-|(?:.*/)?anthropic/)(opus|sonnet|haiku|fable)-(\d+)(?:[.-](\d{1,2})(?!\d))?(.*)", name, re.I | re.S)
+    if not m:
+        return name
+    family, major, minor, rest = m.groups()
+    return f"claude-{family.lower()}-{major}" + (f"-{minor}" if minor else "") + rest
 
 
 def deployment(model: Any, accounts: Any) -> str:

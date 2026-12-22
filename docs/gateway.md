@@ -8,9 +8,21 @@ A gateway that serves GPT through the Responses API and Claude through the Messa
  "model": "gw-gpt-6-astra", "reasoning_effort": "high"}
 ```
 
-`/model` then lists every model the gateway serves, and the model's name picks the API: a name containing `claude-`
-goes to the Messages API at the base without `/v1` (or `gateway.anthropic_api_base`), a name containing `gemini-` to
-Chat Completions at the base (some gateways serve Gemini only there), anything else to Responses.
+`/model` then lists every model the gateway serves. Say which API each of them takes with `routes`, in which `*`
+stands for any text and the first pattern that matches the model's name (in any case) wins:
+
+```json
+{"gateway": {"api_base": "https://gateway.example/v1", "api_key_env": "GATEWAY_API_KEY",
+             "routes": {"Anthropic/*": "anthropic", "gemini-*": "openai-chat", "*": "openai-responses"}}}
+```
+
+`anthropic` is the Messages API, at the base without `/v1` or at `gateway.anthropic_api_base`. A model that no route
+matches is guessed at from its name: `claude-` in it means `anthropic`, `gemini-` means `openai-chat`, and anything else
+`openai-responses`. A Claude model sent to the Responses API still answers, but without what only the Messages API has:
+prompt-cache breakpoints, `cache_ttl` and signed thinking.
+
+A gateway whose models all take one API needs no `gateway` setting: set `provider`, `api_base` and `api_key_env`, or
+save it as a named connection (see [config.md](config.md#models-settings-web-and-desktop)).
 
 Switching between the two in a running session converts `transcript.json` to the other format and tells the model.
 Earlier reasoning is left out, because it only verifies for the model that wrote it.

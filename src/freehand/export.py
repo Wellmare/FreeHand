@@ -16,7 +16,7 @@ from typing import Any, Iterable, Iterator
 
 from freehand import __version__, session
 from freehand.runtime import osutil
-from freehand.runtime.agent import image_mime
+from freehand.runtime.agent import SHELLS, image_mime
 
 MAX_OUTPUT_LINES = 400
 
@@ -172,9 +172,11 @@ def _timeline(d: Path, events: Iterable[dict[str, Any]]) -> Iterator[dict[str, A
                 yield {"kind": "finish", "summary": str(args.get("summary", "")), "partial": bool(args.get("_partial")),
                        "ts": ev.get("ts")}
             else:
-                pending = {"kind": str(ev.get("tool")), "args": args, "result": None}
+                # every shell's command is shown the same way
+                kind = "bash" if ev.get("tool") in SHELLS else str(ev.get("tool"))
+                pending = {"kind": kind, "tool": ev.get("tool"), "args": args, "result": None}
         elif kind == "tool_result":
-            if pending and pending["kind"] == ev.get("tool"):
+            if pending and pending["tool"] == ev.get("tool"):
                 pending["result"] = ev
                 yield pending
                 pending = None
