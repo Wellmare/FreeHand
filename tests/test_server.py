@@ -613,6 +613,24 @@ def test_mcp_servers_are_added_asked_and_removed_from_the_page(tmp_path, client)
     assert [m["name"] for m in shown["mcp"]] == ["docs"]
 
 
+def test_a_trusted_projects_mcp_servers_are_shown_and_asked_from_the_page(project):
+    from test_mcp import STDIO_SERVER
+    cwd = project.hub.cwd
+    (cwd / "fake_mcp.py").write_text(STDIO_SERVER)
+    (cwd / ".mcp.json").write_text(json.dumps({"mcpServers": {
+        "db": {"command": sys.executable, "args": ["fake_mcp.py"]}, "broken": {}}}))
+    shown = project.request("/api/settings")[1]
+    assert shown["mcp"] == [] and shown["mcp_problems"] == []
+    assert project.request("/api/mcp/db/tools")[0] == 404                 # nothing of the folder is started
+    session.set_trust(cwd, True)
+    shown = project.request("/api/settings")[1]
+    assert [(m["name"], m["project"]) for m in shown["mcp"]] == [("db", str(cwd / ".mcp.json"))]
+    assert len(shown["mcp_problems"]) == 1 and "broken" in shown["mcp_problems"][0]
+    status, found = project.request("/api/mcp/db/tools")
+    assert status == 200 and [t["name"] for t in found["tools"]] == ["echo", "fail"]
+    assert project.request("/api/settings?no_project=1")[1]["mcp"] == []
+
+
 def test_a_session_is_exported_and_deleted_and_files_are_found_for_a_mention(project):
     cwd = project.hub.cwd
     (cwd / "src").mkdir()

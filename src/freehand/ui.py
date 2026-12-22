@@ -2454,7 +2454,6 @@ class Interactive:
         return found
 
     def status(self) -> None:
-        from freehand import mcp
         m, cfg = self.agent.meta, self.agent.cfg
         grid = Table.grid(padding=(0, 3))
         grid.add_column(style="dim", no_wrap=True)
@@ -2476,7 +2475,7 @@ class Interactive:
         grid.add_row("Tokens", tokens)
         if cost_text(self.agent):
             grid.add_row("Cost", cost_text(self.agent))
-        servers = len(mcp.servers(session.load_settings()))
+        servers = len(session.mcp_servers(self.cwd, self.trusted()))
         skills = len(session.skills(self.cwd, cfg.get("project_instructions", True) is not False))
         grid.add_row("Extras", f"{servers} MCP server{'s' * (servers != 1)} (/mcp) · "
                                f"{skills} skill{'s' * (skills != 1)} (/skills)")
@@ -2907,10 +2906,12 @@ class Interactive:
 
     # ---- /mcp, /diff, /copy ---------------------------------------------------------------------------------------- #
     def mcp(self, arg: str = "") -> None:
-        """The person's MCP servers; one of them, asked for its tools. Looking only: the model reaches a server from
-        bash, and servers are added and removed with `freehand mcp`."""
+        """The person's MCP servers and a trusted project's; one of them, asked for its tools. Looking only: the model
+        reaches a server from bash, and servers are added and removed with `freehand mcp`."""
         from freehand import mcp
-        known = mcp.servers(session.load_settings())
+        known = session.mcp_servers(self.cwd, self.trusted())
+        for problem in session.project_mcp(self.cwd)[1] if self.trusted() else []:
+            self.say(problem, "warn")
         if not known:
             self.say("No MCP servers. Add one from a shell: `freehand mcp add NAME -- COMMAND [ARGS...]` or "
                      "`freehand mcp add NAME --url URL`.", "dim")

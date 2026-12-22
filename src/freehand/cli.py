@@ -49,8 +49,8 @@ KEY_SERVICES = {
 # services that take the person's Google Cloud sign-in instead of a key: `login` only names the project
 GOOGLE_SERVICES = {"vertex": ("Google Vertex AI", providers.CHAT),
                    "vertex-claude": ("Vertex AI Claude", providers.ANTHROPIC)}
-UNTRUSTED_HEADLESS = ("This folder is not trusted, so its AGENTS.md and project skills are left out. To load them, "
-                      "run `freehand` here once and trust the folder.")
+UNTRUSTED_HEADLESS = ("This folder is not trusted, so its AGENTS.md, project skills and MCP servers are left out. To "
+                      "load them, run `freehand` here once and trust the folder.")
 CHECK_TASK = ("This is a connectivity check of the Freehand harness. Call the bash tool with command "
               "'echo freehand-check && cat check_token.txt' right now, then reply with its output.")
 
@@ -566,8 +566,8 @@ def ask_trust(cwd: Path) -> bool | None:
     """The first time in a folder: whether the person trusts what is in it. None when they backed out."""
     from freehand import session, style, tui
     palette = style.PALETTES[style.detect(session.load_settings().get("theme"))]
-    rows = [("Yes, I trust this folder", "its AGENTS.md and project skills are loaded"),
-            ("No", "its AGENTS.md and project skills are left out")]
+    rows = [("Yes, I trust this folder", "its AGENTS.md, project skills and MCP servers are loaded"),
+            ("No", "its AGENTS.md, project skills and MCP servers are left out")]
     pick = tui.select("Do you trust the files in this folder?", rows, style=style.pt_style(palette), filterable=False,
                       subtitle=f"{session.project_key(cwd)}\n Either way, commands run with your permissions: Freehand "
                                "has no sandbox. Use a container for code you do not trust.")
@@ -612,7 +612,8 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
                                       overrides={k: v for k, v in overrides.items() if k not in bound})
     else:
         trusted = session.trust(cwd) is True
-        if not trusted and (session.project_files(cwd) or session.skills(cwd) != session.skills(cwd, project=False)):
+        if not trusted and (session.project_files(cwd) or session.skills(cwd) != session.skills(cwd, project=False)
+                            or session.project_mcp(cwd)[0]):
             # Nobody is asked here, so without this line the project's instructions would just quietly be missing.
             print(UNTRUSTED_HEADLESS, file=sys.stderr)
         d = session.create(cwd, interactive=False, overrides=overrides)
@@ -853,7 +854,8 @@ def cmd_skills(args: argparse.Namespace) -> int:
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:
-    """The person's MCP servers: list, add, remove; and what the model runs from bash: tools, call."""
+    """MCP servers, the person's and a trusted project's: list; add and remove the person's; and what the model runs
+    from bash: tools, call."""
     import re
 
     from freehand import mcp, session
@@ -861,16 +863,32 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     raw = settings.get("mcp_servers") if isinstance(settings.get("mcp_servers"), dict) else {}
     known = mcp.servers(settings)
     action = args.action or "list"
-    if action in ("list", "tools", "call") and os.environ.get("FREEHAND_SESSION"):
-        from freehand import acp_mcp
-        try:
-            known = acp_mcp.servers(settings, Path(os.environ["FREEHAND_SESSION"]))
-        except mcp.McpError as exc:
-            print(exc, file=sys.stderr)
-            return 1
+    cwd: Path | None = Path.cwd()
+    trusted = False
+    if action in ("list", "tools", "call"):
+        if os.environ.get("FREEHAND_SESSION"):
+            from freehand import acp_mcp
+            directory = Path(os.environ["FREEHAND_SESSION"])
+            cwd, trusted = session.mcp_scope(directory)
+            try:
+                known = acp_mcp.servers(settings, directory)
+            except mcp.McpError as exc:
+                print(exc, file=sys.stderr)
+                return 1
+        else:
+            trusted = session.trust(Path.cwd()) is True
+            known = session.mcp_servers(cwd, trusted, settings)
     if action == "list":
+        theirs, problems = session.project_mcp(cwd) if cwd else ({}, [])
+        if trusted:
+            for problem in problems:
+                print(problem, file=sys.stderr)
+        elif theirs:
+            print("This folder is not trusted, so the MCP servers of its .mcp.json are left out. To use them, run "
+                  "`freehand` here once and trust the folder.", file=sys.stderr)
         for name, spec in known.items():
-            tag = " (persistent)" if spec.get("persistent") else ""
+            tag = (" (persistent)" if spec.get("persistent") else
+                   f" (from {spec['_project']})" if "_project" in spec else "")
             label = "ACP session server" if "_acp_socket" in spec else mcp.describe(spec)
             print(f"{name}  {label}{tag}")
         if not known:
@@ -900,7 +918,9 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         return 0
     if action == "remove":
         if args.server not in raw:
-            print(f"No MCP server is called {args.server!r}.", file=sys.stderr)
+            theirs = session.project_mcp(Path.cwd())[0].get(args.server)
+            print(f"{args.server} is a server of this project: remove it from {theirs['_project']}." if theirs else
+                  f"No MCP server is called {args.server!r}.", file=sys.stderr)
             return 1
         session.save_setting("mcp_servers", {k: v for k, v in raw.items() if k != args.server})
         print(f"Removed {args.server}.")

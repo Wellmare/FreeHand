@@ -178,6 +178,83 @@ def test_a_session_is_told_the_servers_names_and_how_bash_reaches_them(tmp_path)
     assert "<mcp_servers>" in session.context_block(tmp_path, project=False)  # the person's own, whatever the folder
 
 
+def project_file(folder, servers):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / ".mcp.json").write_text(json.dumps({"mcpServers": servers}))
+
+
+def test_a_projects_servers_are_used_only_where_the_folder_is_trusted(tmp_path, monkeypatch, capsys):
+    work = tmp_path / "work"
+    project_file(work, {"db": {"command": sys.executable, "args": ["${SERVER_FILE:-fake_mcp.py}"],
+                               "env": {"FAKE_TOKEN": "${MY_SECRET}"}}})
+    (work / "fake_mcp.py").write_text(STDIO_SERVER)
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("MY_SECRET", "secret-1")
+
+    for decide in (lambda: None, lambda: session.set_trust(work, False)):         # not asked yet, then a "no"
+        decide()
+        assert cli.main(["mcp"]) == 0
+        said = capsys.readouterr()
+        assert "db" not in said.out and "not trusted, so the MCP servers of its .mcp.json are left out" in said.err
+        assert cli.main(["mcp", "call", "db", "echo", "{}"]) == 2
+        assert "No MCP server is called 'db'" in capsys.readouterr().err
+    assert "<mcp_servers>" not in session.context_block(work, project=False)
+
+    session.set_trust(work, True)
+    assert "\n- db\n</mcp_servers>" in session.context_block(work)
+    assert cli.main(["mcp"]) == 0
+    out = capsys.readouterr().out
+    assert f"(from {work / '.mcp.json'})" in out and "${SERVER_FILE" in out       # a variable's name, not its value
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    d = session.create(work, interactive=True)
+    monkeypatch.chdir(elsewhere)                      # the server's own folder is where its relative paths start
+    assert cli.main(["mcp", "call", "db", "echo", "{}"]) == 2                     # another folder has no such server
+    monkeypatch.setenv("FREEHAND_SESSION", str(d))    # a command of a session reaches its servers from any folder
+    capsys.readouterr()
+    assert cli.main(["mcp", "call", "db", "echo", '{"text": "hi"}']) == 0
+    assert capsys.readouterr().out == "hi | roots: -32601 | token: secret-1\n"
+
+
+def test_the_nearer_file_wins_and_a_server_of_the_persons_own_keeps_its_name(tmp_path, monkeypatch, capsys):
+    import subprocess
+    root, sub = tmp_path / "repo", tmp_path / "repo" / "sub"
+    project_file(root, {"a": {"command": "outer"}, "b": {"command": "outer"}, "mine": {"command": "theirs"}})
+    project_file(sub, {"b": {"command": "inner"}})
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    session.save_setting("mcp_servers", {"mine": {"command": "own"}})
+    found = session.mcp_servers(sub, True)
+    assert {n: s["command"] for n, s in found.items()} == {"mine": "own", "a": "outer", "b": "inner"}
+    assert list(session.mcp_servers(sub, False)) == list(session.mcp_servers(None, True)) == ["mine"]
+    monkeypatch.chdir(root)
+    assert cli.main(["mcp", "remove", "a"]) == 1 and str(root / ".mcp.json") in capsys.readouterr().err
+
+
+def test_what_is_wrong_with_a_projects_file_is_said_and_the_rest_is_used(tmp_path, monkeypatch, capsys):
+    project_file(tmp_path, {"ok": {"command": "x", "persistent": True, "_literal": True}, "bad\nname": {"command": "x"},
+                            "empty": {}, "args": {"command": "x", "args": "y"}, "env": {"command": "x", "env": ["y"]},
+                            "old": {"type": "sse", "url": "http://127.0.0.1:9/sse"},
+                            "unset": {"url": "${NOT_SET_X}/mcp"}})
+    found, problems = session.project_mcp(tmp_path)
+    assert list(found) == ["ok", "old", "unset"] and len(problems) == 4
+    assert set(found["ok"]) == {"command", "cwd", "_project"}
+    session.set_trust(tmp_path, True)
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["mcp", "tools", "old"]) == 1 and "its type is 'sse'" in capsys.readouterr().err
+    assert cli.main(["mcp", "tools", "unset"]) == 1 and "not an http(s) address" in capsys.readouterr().err
+    for text in ("{not json", "[]", "{}"):
+        (tmp_path / ".mcp.json").write_text(text)
+        assert cli.main(["mcp"]) == 0 and str(tmp_path / ".mcp.json") in capsys.readouterr().err
+        assert "<mcp_servers>" not in session.context_block(tmp_path)
+
+
+def test_a_variable_may_have_a_default(monkeypatch):
+    monkeypatch.setenv("SET_X", "1")
+    monkeypatch.setenv("EMPTY_X", "")
+    monkeypatch.delenv("NOT_SET_X", raising=False)
+    assert mcp.expand("${SET_X:-2} ${NOT_SET_X:-http://a/b} [${EMPTY_X:-3}] [${NOT_SET_X}]") == "1 http://a/b [] []"
+
+
 def test_the_model_reaches_a_server_with_a_command(stdio_server, tmp_path):
     from fakes import FakeResponses, call, say
     from freehand import control

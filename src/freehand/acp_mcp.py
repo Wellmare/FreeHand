@@ -154,10 +154,10 @@ def binding(directory: Path, *, reconnect: bool = False) -> dict[str, Any] | Non
 
 
 def servers(settings: dict[str, Any], directory: Path) -> dict[str, dict[str, Any]]:
-    known = mcp.servers(settings)
+    known = session.mcp_servers(*session.mcp_scope(directory), settings)
     bound = binding(directory)
     if bound is not None:
-        # Tombstones prevent removed client servers from silently becoming global servers on a later load.
+        # Tombstones prevent removed client servers from silently becoming global or project servers on a later load.
         for name in set(bound["names"] + bound.get("removed", [])):
             entry: dict[str, Any] = {"_acp_socket": bound["socket"], "_acp_removed": name not in bound["names"]}
             if bound.get("token"):

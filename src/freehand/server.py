@@ -560,6 +560,7 @@ class Hub:
         """What the settings panel shows: credentials, the defaults of new sessions, MCP servers, skills."""
         from freehand import connections
         s = session.load_settings()
+        trusted = cwd is not None and session.trust(cwd) is True
         user = session.user_file()
         return {"credentials": self.credentials(),
                 "signin": {k: self.signin.get(k) for k in ("url", "error", "done", "code", "service")},
@@ -570,9 +571,11 @@ class Hub:
                 "connection_name": (s.get("connections", {}).get(s.get("active_connection")) or {}).get("name"),
                 "connection_credential": connections.credential(s),
                 "values": {k: s.get(k) for k in SETTINGS},
-                "mcp": [{"name": n, "target": mcp.describe(spec), "kind": "url" if spec.get("url") else "command"}
-                        for n, spec in mcp.servers(s).items()],
-                "skills": session.skills(cwd or auth.home(), project=cwd is not None and session.trust(cwd) is True),
+                "mcp": [{"name": n, "target": mcp.describe(spec), "kind": "url" if spec.get("url") else "command",
+                         "project": spec.get("_project")}         # the .mcp.json it is from; None: the person's own
+                        for n, spec in session.mcp_servers(cwd, trusted, s).items()],
+                "mcp_problems": session.project_mcp(cwd)[1] if cwd is not None and trusted else [],
+                "skills": session.skills(cwd or auth.home(), project=trusted),
                 "instructions": str(user) if user else None, "home": str(auth.home()), "version": __version__,
                 "paths": {"config": str(session.settings_path()), "sessions": str(session.sessions_dir())}}
 
@@ -979,7 +982,8 @@ class Handler(BaseHTTPRequestHandler):
             cwd = hub.location(query)
             self.json({"files": hub.files(cwd, query.get("q", "")) if cwd else []})
         elif len(parts) == 4 and parts[:2] == ["api", "mcp"] and parts[3] == "tools":
-            spec = mcp.servers(session.load_settings()).get(parts[2])
+            cwd = hub.location(query)
+            spec = session.mcp_servers(cwd, cwd is not None and session.trust(cwd) is True).get(parts[2])
             if spec is None:
                 raise ApiError(404, "No such MCP server.")
             try:

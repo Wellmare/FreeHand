@@ -11,8 +11,10 @@ Servers are named under "mcp_servers" in ~/.freehand/config.json:
 
 A server with "command" is started for each call and spoken to over its standard input and output; one with "url" is
 spoken to over HTTP (the streamable HTTP transport: a POST per message, answered as JSON or as an event stream).
-`${NAME}` in env and headers is taken from the environment, so no secret has to be in the file. A repository cannot
-add servers: like every setting, they are the person's own.
+`${NAME}` in env and headers is taken from the environment, so no secret has to be in the file.
+
+A repository can bring servers of its own in `.mcp.json` ({"mcpServers": {...}}, the file Claude Code reads). They count
+only in a folder the person trusts, as its AGENTS.md does, and never take the name of a server the person set up.
 
 Standard library only. This client asks for tools and nothing else: a server's own requests (sampling, roots,
 elicitation) are answered "not supported".
@@ -42,7 +44,9 @@ from freehand.runtime import auth, osutil, pylaunch
 PROTOCOL = "2025-06-18"
 TIMEOUT_S = 120.0
 DAEMON_IDLE_S = 300.0
+PROJECT_FILE = ".mcp.json"
 _SAFE_EXT = re.compile(r"^[a-z0-9]{1,10}$")
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -60,14 +64,74 @@ class McpError(Exception):
 
 
 def expand(value: Any) -> str:
-    """`${NAME}` from the environment; a name that is not set becomes nothing."""
-    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), ""), str(value))
+    """`${NAME}` from the environment; a name that is not set becomes nothing, or what `${NAME:-default}` gives."""
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}",
+                  lambda m: os.environ.get(m.group(1), m.group(2) or ""), str(value))
 
 
 def servers(settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
     found = settings.get("mcp_servers")
     return {str(k): v for k, v in found.items() if isinstance(v, dict) and (v.get("command") or v.get("url"))} \
         if isinstance(found, dict) else {}
+
+
+def project_servers(folders: list[Path]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """The servers in the `.mcp.json` of *folders* (outermost first; a nearer one replaces one of the same name), and
+    what is wrong with those files. Whether the folder is trusted is for the caller to have asked."""
+    found: dict[str, dict[str, Any]] = {}
+    problems: list[str] = []
+    for folder in folders:
+        path = folder / PROJECT_FILE
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"{path} could not be read: {exc}")
+            continue
+        entries = data.get("mcpServers") if isinstance(data, dict) else None
+        if not isinstance(entries, dict):
+            problems.append(f'{path} has no "mcpServers" object.')
+            continue
+        for name, entry in entries.items():
+            if not _NAME.fullmatch(name):            # it goes into a command line and into the model's context
+                problems.append(f"{path}: {name!r} is left out; a server's name is letters, digits, `_`, `.` and `-`.")
+            elif not _well_formed(entry):
+                problems.append(f"{path}: {name} is left out; it needs a command (with args and env) or a url "
+                                "(with headers).")
+            else:
+                # Only what the format defines: keys such as `persistent` or `_literal` mean something to this client.
+                spec = {k: entry[k] for k in ("type", "command", "args", "env", "url", "headers") if entry.get(k)}
+                found[name] = {**spec, "cwd": str(folder / expand(entry.get("cwd") or "")), "_project": str(path)}
+    return found, problems
+
+
+def _well_formed(entry: Any) -> bool:
+    return (isinstance(entry, dict)
+            and any(isinstance(entry.get(k), str) and entry[k] for k in ("command", "url"))
+            and all(isinstance(entry.get(k) or "", str) for k in ("type", "command", "url", "cwd"))
+            and isinstance(entry.get("args") or [], list)
+            and all(isinstance(entry.get(k) or {}, dict) for k in ("env", "headers")))
+
+
+def _resolve_project(spec: dict[str, Any]) -> dict[str, Any]:
+    """A `.mcp.json` entry ready to use. Its variables may stand anywhere, not only in env and headers, and are filled
+    in this late so that a list of servers shows `${TOKEN}` and not the token."""
+    if spec.get("url") and spec.get("type") not in (None, "http", "streamable-http"):
+        raise McpError(f"its type is {spec['type']!r}; only stdio and streamable HTTP servers are supported")
+    out = {**spec, "_literal": True}
+    for key in ("command", "url"):
+        if spec.get(key):
+            out[key] = expand(spec[key])
+    if out.get("url") and not out["url"].startswith(("http://", "https://")):
+        raise McpError(f"its url is not an http(s) address: {spec['url']} (is a variable in it not set?)")
+    command = out.get("command")
+    if command and os.path.dirname(command):         # Windows would look for ./server from our folder, not the server's
+        out["command"] = os.path.join(spec["cwd"], command)
+    out["args"] = [expand(a) for a in spec.get("args") or []]
+    for key in ("env", "headers"):
+        out[key] = {k: expand(v) for k, v in (spec.get(key) or {}).items()}
+    return out
 
 
 def describe(spec: dict[str, Any]) -> str:
@@ -494,6 +558,8 @@ def open_client(name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> 
     if "_acp_socket" in spec:
         from freehand.acp_mcp import Remote
         return Remote(name, spec, timeout)
+    if "_project" in spec:
+        return Client(name, _resolve_project(spec), timeout=timeout)
     if spec.get("persistent") and not spec.get("url") and hasattr(socket, "AF_UNIX"):
         return PersistentClient(name, spec, timeout=timeout)
     return Client(name, spec, timeout=timeout)

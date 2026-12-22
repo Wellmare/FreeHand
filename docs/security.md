@@ -38,8 +38,11 @@ boundary around Freehand, and inside it every decision is the model's.
   command printed.
 - **The browser interface is local.** `freehand web` listens on 127.0.0.1 and answers only requests that carry the
   token in the address it prints. Whoever has that address while it runs can run commands as you.
-- **MCP servers are yours.** They come from your own `config.json` or, in ACP sessions, from the connected client,
-  never automatically from a repository. A call runs with your permissions like any other command. Client-supplied
+- **MCP servers are yours, or a project's you trust.** They come from your own `config.json`, from the `.mcp.json` of
+  a folder you have trusted or, in ACP sessions, from the connected client. A project's server cannot replace one of
+  yours, and is started only when the model calls it or you ask for its tools, not by opening the folder. Trust is
+  given once: servers added to `.mcp.json` later, by a `git pull` for example, are not asked about again. A call runs
+  with your permissions like any other command. Client-supplied
   MCP connection details remain session-local; tool results can still contain secrets and become part of history.
 - **ACP clients are trusted local applications.** `freehand acp` accepts commands and session MCP servers from the
   client that started it. It adds no sandbox and does not use ACP permission prompts or a client's filesystem and

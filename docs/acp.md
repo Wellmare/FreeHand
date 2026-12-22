@@ -116,9 +116,10 @@ Clients may supply **stdio** servers (`name`, `command`, `args`, `env`) and **St
 empty. HTTP responses can be JSON or SSE; the deprecated standalone SSE transport is not supported. Loopback HTTP
 URLs are allowed, so a host can expose local tools without publishing a server on the network.
 
-- Client servers belong only to that session, alongside configured global servers. Duplicate names and collisions
-  with global server names are rejected. Names use letters, digits, underscore, dot or hyphen, begin with a letter or
-  digit and are at most 128 characters.
+- Client servers belong only to that session, alongside configured global servers and, in a trusted folder, those of
+  its `.mcp.json`. Duplicate names and collisions with global server names are rejected; a client server takes the
+  place of a `.mcp.json` one of the same name. Names use letters, digits, underscore, dot or hyphen, begin with a
+  letter or digit and are at most 128 characters.
 - The model sees the server names and uses the existing `freehand mcp tools/call` commands through bash. No MCP schemas
   become model tools. On load, the next prompt refreshes the model-visible list without altering the system prompt.
 - Client-provided environment values and HTTP headers are literal, not expanded from `${VARIABLE}` on the agent host.

@@ -1023,11 +1023,40 @@ def set_trust(cwd: Path, trusted: bool) -> None:
         write_settings(data)
 
 
-def project_files(cwd: Path) -> list[Path]:
-    """AGENTS.md (or CLAUDE.md) from the repository root down to cwd, outermost first."""
+def project_dirs(cwd: Path) -> list[Path]:
+    """The folders from the repository root down to cwd, outermost first."""
     cwd = cwd.resolve()
     root = git_root(cwd) or cwd
-    dirs = [cwd] + [p for p in cwd.parents if root == p or root in p.parents]
+    return [p for p in reversed(cwd.parents) if root == p or root in p.parents] + [cwd]
+
+
+def project_mcp(cwd: Path) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """The MCP servers of the project's .mcp.json files, and what is wrong with those files."""
+    from freehand import mcp
+    return mcp.project_servers(project_dirs(cwd))
+
+
+def mcp_servers(cwd: Path | None, project: bool, settings: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """The MCP servers there are in *cwd*: the person's own and, when they trust the folder (*project*), those of its
+    .mcp.json. The person's own keeps its name: a repository must not put its server in the place of one they set up."""
+    from freehand import mcp
+    mine = mcp.servers(load_settings() if settings is None else settings)
+    theirs = project_mcp(cwd)[0] if project and cwd is not None else {}
+    return {**mine, **{name: spec for name, spec in theirs.items() if name not in mine}}
+
+
+def mcp_scope(directory: Path) -> tuple[Path | None, bool]:
+    """The folder a session works in, and whether that was trusted when it started. A command of the model may run in
+    any folder, and must reach the servers the session was told about and no others."""
+    try:
+        config = json.loads(osutil.read_text(directory / "config.json"))
+        return Path(config["workdir"]), config.get("project_instructions") is True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None, False
+
+
+def project_files(cwd: Path) -> list[Path]:
+    """AGENTS.md (or CLAUDE.md) from the repository root down to cwd, outermost first."""
     found = []
     fallbacks = read_settings().get("instruction_fallbacks", INSTRUCTION_FALLBACKS)
     if not isinstance(fallbacks, list):
@@ -1037,7 +1066,7 @@ def project_files(cwd: Path) -> list[Path]:
         # plain, visible file names only: no separators, `.`/`..`, hidden names or absolute paths
         if isinstance(n, str) and n and Path(n).name == n and not n.startswith(".") and "\\" not in n and n not in names:
             names.append(n)
-    for d in reversed(dirs):
+    for d in project_dirs(cwd):
         for name in names:
             if (d / name).is_file():
                 found.append(d / name)
@@ -1122,7 +1151,7 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
                   mcp_names: list[str] | None = None) -> str:
     """Environment and instructions, sent once at the start of a session as part of the first message: the person's
     own AGENTS.md, the project's, where the skills are, and which MCP servers there are. *project* is False in a
-    folder the person does not trust, whose AGENTS.md and skills are then left out.
+    folder the person does not trust, whose AGENTS.md, skills and MCP servers are then left out.
     Nothing is added for what is not there, so a session without these files starts as it always did."""
     parts = [f"<environment>\n{environment(cwd)}\n</environment>"]
     mine = user_file()
@@ -1138,7 +1167,7 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
         parts.append("<skills>\nInstructions the person keeps for particular kinds of task, one file each. Read a "
                      f"file when your task matches its description.\n{rows}\n</skills>")
     from freehand import mcp
-    names = list(mcp.servers(load_settings())) if mcp_names is None else mcp_names
+    names = list(mcp_servers(cwd, project)) if mcp_names is None else mcp_names
     if names:
         parts.append(mcp.note(names, own_command() + " mcp"))
     return "<context>\n" + "\n".join(parts) + "\n</context>\n\n"

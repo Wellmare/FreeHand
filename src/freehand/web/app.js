@@ -4017,8 +4017,9 @@ async function createSession() {
     about.append(folder, el("p", "", "Either way, commands run with your permissions: Freehand has no sandbox. "
       + "Use a container for code you do not trust."));
     const trusted = await choose("Do you trust the files in this folder?", about, [
-      { value: true, label: "Yes, I trust this folder", detail: "Its AGENTS.md and project skills are loaded" },
-      { value: false, label: "No", detail: "Its AGENTS.md and project skills are left out" }]);
+      { value: true, label: "Yes, I trust this folder",
+        detail: "Its AGENTS.md, project skills and MCP servers are loaded" },
+      { value: false, label: "No", detail: "Its AGENTS.md, project skills and MCP servers are left out" }]);
     if (trusted === null) return null;
     await api("/api/trust", { cwd: view.cwd, trusted });
     return made((await api("/api/sessions", { ...locationBody(), ...extra })).id);
@@ -6150,8 +6151,9 @@ async function openSettings(tab = null, adding = null) {
         window.freehandWorkbench?.render("limits", limits);
       },
       mcp() {
-        pane.append(el("h3", "", "Servers"));
-        for (const server of data.mcp) {
+        const mine = data.mcp.filter((server) => !server.project);
+        const project = data.mcp.filter((server) => server.project);
+        const show = (server) => {
           const tools = el("div", "tools");
           const check = el("button", "btn", "Check");
           check.type = "button";
@@ -6159,22 +6161,32 @@ async function openSettings(tab = null, adding = null) {
           check.addEventListener("click", async () => {
             tools.textContent = "Asking…";
             try {
-              const found = await api(`/api/mcp/${encodeURIComponent(server.name)}/tools`);
+              const found = await api(withCwd(`/api/mcp/${encodeURIComponent(server.name)}/tools`));
               const lines = found.tools.map((t) => `${t.name}: ${(t.description || "").split("\n")[0]}`);
               tools.textContent = lines.length ? lines.join("\n") : "It answers, and offers no tools.";
             } catch (err) {
               tools.textContent = err.message;
             }
           });
-          const remove = ask(`mcp:${server.name}`, `Remove ${server.name}?`, "Remove", async () => {
+          // a project's server is removed in its .mcp.json, not here
+          const gone = async () => {
             if (await post("/api/mcp", { name: server.name, remove: true })) toast(`${server.name} removed`);
-          });
+          };
+          const remove = server.project ? []
+            : ask(`mcp:${server.name}`, `Remove ${server.name}?`, "Remove", gone);
           const row = card(server.name, server.target, ...(confirming === `mcp:${server.name}` ? [] : [check]),
                            ...remove);
           row.querySelector(".what span")?.classList.add("mono");
           pane.append(row, tools);
+        };
+        if (project.length || data.mcp_problems.length) {
+          pane.append(el("h3", "", "From this project"));
+          for (const problem of data.mcp_problems) pane.append(el("p", "lede warn", problem));
+          project.forEach(show);
         }
-        if (!data.mcp.length) pane.append(el("div", "card empty", "No MCP servers yet."));
+        pane.append(el("h3", "", "Servers"));
+        mine.forEach(show);
+        if (!mine.length) pane.append(el("div", "card empty", "No MCP servers yet."));
         pane.append(el("h3", "", "Add a server"));
         const form = el("form");
         const field = (label, detail, placeholder, key) => {
@@ -6204,7 +6216,7 @@ async function openSettings(tab = null, adding = null) {
           }
         };
         const row = el("div", "row settings-actions");
-        const taken = data.mcp.some((m) => m.name === mcpDraft.name.trim());
+        const taken = mine.some((m) => m.name === mcpDraft.name.trim());
         if (confirming === "mcp-replace" && taken) {
           row.append(el("span", "ask note", `There is a server named ${mcpDraft.name.trim()} already. Replace it?`));
           const no = el("button", "btn", "Cancel"), yes = el("button", "btn danger", "Replace");
@@ -6219,7 +6231,7 @@ async function openSettings(tab = null, adding = null) {
         form.append(row);
         form.addEventListener("submit", (event) => {
           event.preventDefault();
-          if (data.mcp.some((m) => m.name === mcpDraft.name.trim())) { confirming = "mcp-replace"; draw(); return; }
+          if (mine.some((m) => m.name === mcpDraft.name.trim())) { confirming = "mcp-replace"; draw(); return; }
           add();
         });
         pane.append(form);

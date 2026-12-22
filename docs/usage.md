@@ -172,7 +172,24 @@ commands, nothing more. The model lists a server's tools when it wants them, so 
 context before that, and a session without servers starts as it always did.
 
 A server is started (or connected to) for each call, with your permissions, like any other command. Tools are all
-this client asks a server for; a server's own requests (sampling, roots, elicitation) are declined. A repository cannot add servers.
+this client asks a server for; a server's own requests (sampling, roots, elicitation) are declined.
+
+### Servers of a project: `.mcp.json`
+
+A repository can bring its own servers in a `.mcp.json`, the file Claude Code reads too:
+
+```json
+{"mcpServers": {"db": {"command": "npx", "args": ["-y", "some-db-server"], "env": {"DB_URL": "${DB_URL:-localhost}"}},
+                "docs": {"type": "http", "url": "https://example.com/mcp"}}}
+```
+
+- They are used only in a folder you trust, like its `AGENTS.md`; elsewhere `freehand mcp` says they are left out.
+  Nothing is started when a session begins: a server runs when the model calls it, or when you ask for its tools.
+- The files from the repository root down to the working directory are read; the nearer one wins for the same name.
+  A server of your own with that name stays yours, and the project's is ignored.
+- `${NAME}` and `${NAME:-default}` may be used in `command`, `args`, `env`, `url` and `headers`. A server starts in
+  the folder of its `.mcp.json`. Only process and streamable HTTP servers work, not the older `sse` type.
+- `freehand mcp` shows which file a server is from. `freehand mcp add` and `remove` change your own servers only.
 
 ## In a browser, and the desktop app
 
@@ -282,8 +299,8 @@ not start (no credentials, no task) and 130 when interrupted.
 - `-p -` reads the task from standard input. Standard input is read only when asked for like this.
 - `-c -p TASK` sends TASK as the next message of the most recent session in this directory, and
   `--resume ID -p TASK` of a given one. The session keeps its provider; `--model` and `--effort` apply to this run.
-- Nobody is asked whether to trust the folder, so a folder you have not trusted runs without its `AGENTS.md` and
-  project skills, and stderr says so when it has them.
+- Nobody is asked whether to trust the folder, so a folder you have not trusted runs without its `AGENTS.md`,
+  project skills and `.mcp.json` servers, and stderr says so when it has them.
 - A task or message that is a slash command of the kind that is a message (your own, a trusted project's, a
   skill, `/init`, `/review`) is sent as the text it stands for, as in the terminal. Freehand's own commands
   (`/model`, `/undo`, ...) are interactive only.
@@ -314,8 +331,9 @@ you do not trust, run Freehand in a container or a VM ([container.md](container.
 
 The first interactive start in a folder asks whether you trust it; the answer is kept per repository under `projects`
 in `~/.freehand/config.json`. Trust decides one thing: whether the folder's `AGENTS.md` (or `CLAUDE.md`) and its
-project skills (`.agents/skills/`, `.freehand/skills/`) go into the first message of a session. A folder you have
-not trusted cannot add instructions to the model that way. It does not limit what commands can do.
+project skills (`.agents/skills/`, `.freehand/skills/`) go into the first message of a session, and whether the MCP
+servers of its `.mcp.json` can be used. A folder you have not trusted cannot add instructions or servers that way. It
+does not limit what commands can do.
 
 What still keeps a mistake small:
 
