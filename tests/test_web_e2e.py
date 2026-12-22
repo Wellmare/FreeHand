@@ -56,6 +56,7 @@ class CDPPage:
         args = [chrome, "--headless=new", "--remote-debugging-port=0", "--remote-allow-origins=*",
                 f"--user-data-dir={self.user_dir}", "--no-first-run", "--no-default-browser-check",
                 "--disable-gpu", "--disable-extensions", "--window-size=1280,860",
+                "--lang=en-US",                      # else amounts and dates are written as the person's Windows does
                 # Linux headless runners have no pointer device and default to (hover: none); emulate desktop pointer
                 # unless a test explicitly enables touch emulation.
                 "--blink-settings=primaryHoverType=2,availableHoverTypes=2,"
@@ -93,11 +94,13 @@ class CDPPage:
         deadline = time.time() + 30.0
         port = 0
         while time.time() < deadline:
-            if port_file.is_file():
+            try:
                 lines = port_file.read_text(encoding="utf-8", errors="replace").splitlines()
-                if lines and lines[0].strip().isdigit():
-                    port = int(lines[0].strip())
-                    break
+            except OSError:                          # not there yet, or (on Windows) still open in Chrome
+                lines = []
+            if lines and lines[0].strip().isdigit():
+                port = int(lines[0].strip())
+                break
             if self.proc.poll() is not None:
                 err = self.proc.stderr.read().decode("utf-8", "replace") if self.proc.stderr else ""
                 raise RuntimeError(f"Chrome exited early: {err[:500]}")
@@ -154,7 +157,8 @@ class CDPPage:
         return (res.get("result") or {}).get("value")
 
     def wait_for(self, expr: str, timeout: float = 15.0) -> Any:
-        deadline = time.time() + timeout
+        # Windows starts bash and git several times slower, and slower still with other shards beside this one.
+        deadline = time.time() + timeout * (4 if os.name == "nt" else 1)
         while time.time() < deadline:
             try:
                 val = self.eval(expr)

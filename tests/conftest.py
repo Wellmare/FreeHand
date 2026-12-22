@@ -127,9 +127,10 @@ def windows_test_runner(monkeypatch, python3_folder):
 
 
 @pytest.fixture(autouse=True)
-def isolated_home(tmp_path, monkeypatch):
+def isolated_home(tmp_path_factory, monkeypatch):
     """Never read or write the real ~/.freehand (a real sign-in must not reach the fake servers)."""
-    home = tmp_path / "freehand-home"
+    # Not inside tmp_path: many tests work in that folder, and each snapshot of it would hold all the snapshots before.
+    home = tmp_path_factory.mktemp("home") / "freehand-home"
     monkeypatch.setenv("FREEHAND_HOME", str(home))
     monkeypatch.delenv("FREEHAND_AUTH_BASE", raising=False)
     for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "FREEHAND_COPILOT_PYTHON"):
