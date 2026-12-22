@@ -97,6 +97,8 @@ class Conversation:
         self.tool: str | None = None
         self.output = ""
         self.finished: threading.Thread | None = None
+        self.before: dict[str, int] = {}    # the session's tokens when the turn began
+        self.unread: list[str] = []         # steering messages the turn was stopped before the model read
         ctl.listeners.append(self.event)
 
     def update(self, **update: Any) -> None:
@@ -141,6 +143,8 @@ class Conversation:
                 self.usage()
             elif kind == "turn_end":
                 self.status = event["status"]
+                if self.status == "interrupted":
+                    self.unread = list(event.get("give_back") or [])
                 self.usage()
                 # only a session another process took first ends in an error with the message handed back
                 self.not_sent = self.status == "error" and bool(event.get("not_sent"))
@@ -149,17 +153,21 @@ class Conversation:
 
     def prompt(self, rid: Any, blocks: Any, finish: Callable[[Any, dict], None]) -> None:
         text, images = content(blocks)
+        # The client shows a steering message as sent: one the last turn did not get to goes with this prompt.
+        text = "\n\n".join([*self.unread, text])
         with self.lock:
             if self.active:
                 raise RpcError(-32000, "A prompt is already running in this session.")
             if session.credentials_problem(self.ctl.agent.cfg):
                 raise RpcError(-32000, "Authentication required. Run `freehand login` in a terminal first.")
             self.active, self.cancelled, self.status, self.not_sent = True, False, "error", False
+        self.before = self.spent()
         try:
             self.ctl.send(text, images)
         except Exception:
             self.active = False
             raise
+        self.unread = []
 
         def wait() -> None:
             self.ctl.worker.join()
@@ -178,9 +186,9 @@ class Conversation:
                         reply = {"error": {"code": -32000, "message": "Session is running in another Freehand "
                                                                       "process; the prompt was not sent."}}
                     elif self.cancelled or self.status == "interrupted":
-                        reply = {"result": {"stopReason": "cancelled"}}
+                        reply = {"result": {"stopReason": "cancelled", **self.turn_usage()}}
                     elif self.status in reasons:
-                        reply = {"result": {"stopReason": reasons[self.status]}}
+                        reply = {"result": {"stopReason": reasons[self.status], **self.turn_usage()}}
                     else:
                         reply = {"error": {"code": -32603,
                                            "message": "The Freehand turn failed or reached a usage limit."}}
@@ -190,6 +198,16 @@ class Conversation:
 
         self.finished = threading.Thread(target=wait, name="freehand-acp-prompt", daemon=True)
         self.finished.start()
+
+    def steer(self, blocks: Any) -> dict[str, Any]:
+        """A message for the running turn: the model reads it with its next call. Without a running turn the client
+        sends it as a prompt of its own."""
+        text, images = content(blocks)
+        with self.ctl.lock:
+            if not self.active or self.cancelled or not self.ctl.busy:
+                return {"outcome": "promptRequired"}
+            self.ctl.send(text, images)
+        return {"outcome": "injected"}
 
     def cancel(self) -> None:
         with self.lock:
@@ -237,6 +255,19 @@ class Conversation:
         if used and window:
             cost = {"cost": {"amount": meta["cost_usd"], "currency": "USD"}} if meta.get("cost_known") else {}
             self.update(sessionUpdate="usage_update", used=int(used), size=int(window), **cost)
+
+    def spent(self) -> dict[str, int]:
+        """The session's tokens so far, as ACP counts them: input is what was neither read from nor written to a cache."""
+        meta = self.ctl.agent.meta
+        read, written = int(meta.get("cached_tokens") or 0), int(meta.get("cache_write_tokens") or 0)
+        return {"inputTokens": max(int(meta.get("input_tokens") or 0) - read - written, 0), "cachedReadTokens": read,
+                "cachedWriteTokens": written, "outputTokens": int(meta.get("output_tokens") or 0)}
+
+    def turn_usage(self) -> dict[str, Any]:
+        """The turn's tokens for the prompt's result; bb shows a session's cost only next to its tokens."""
+        used = {k: max(v - self.before.get(k, 0), 0) for k, v in self.spent().items()}
+        total = sum(used.values())
+        return {"usage": {"totalTokens": total, **used}} if total else {}
 
     def replay(self) -> None:
         for event in control.history(self.ctl.dir):
@@ -332,12 +363,13 @@ class Server:
             return {"protocolVersion": 1, "agentInfo": {"name": "freehand", "version": __version__},
                     "agentCapabilities": {"loadSession": True,
                                           "promptCapabilities": {"image": True, "embeddedContext": True},
-                                          "mcpCapabilities": {"http": True, "sse": False}}, "authMethods": []}
+                                          "mcpCapabilities": {"http": True, "sse": False}}, "authMethods": [],
+                    "_meta": {"steering": {"supported": True}}}
         if not self.initialized:
             raise RpcError(-32600, "Initialize the connection first.")
         if method in ("session/new", "session/load"):
             return self.open(params, load=method == "session/load")
-        if method not in ("session/prompt", "session/cancel", "session/set_config_option"):
+        if method not in ("session/prompt", "session/cancel", "session/set_config_option", "_session/steering"):
             raise RpcError(-32601, "Method not found")
         sid = string(params, "sessionId")
         conv = self.sessions.get(sid)
@@ -347,6 +379,8 @@ class Server:
             conv.cancel()
         elif method == "session/set_config_option":
             return conv.set_option(params)
+        elif method == "_session/steering":
+            return conv.steer(params.get("prompt"))
         else:
             conv.prompt(rid, params.get("prompt"), self.finish)
         return {}

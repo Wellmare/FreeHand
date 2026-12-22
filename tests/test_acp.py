@@ -156,7 +156,10 @@ def test_prompt_bash_stream_and_reload(peers, tmp_path):
         peer = peers()
         peer.initialize()
         sid = peer.new(tmp_path)
-        assert peer.response(peer.prompt(sid, "write a file"))["result"] == {"stopReason": "end_turn"}
+        done = peer.response(peer.prompt(sid, "write a file"))["result"]
+        assert done["stopReason"] == "end_turn"
+        spent = done["usage"]                      # of the turn: both calls, the cache's share counted apart
+        assert spent["totalTokens"] == sum(v for k, v in spent.items() if k != "totalTokens") > 0
         assert (tmp_path / "result.txt").read_text() == "acp-demo"
         assert "Done ✓" in "".join(u["content"]["text"] for u in updates(peer, "agent_message_chunk"))
         starts = updates(peer, "tool_call")
@@ -207,6 +210,43 @@ def test_a_client_picks_the_model_and_effort_of_its_session_only(peers, tmp_path
     finally:
         srv.close()
 
+def test_a_message_steers_the_running_turn_and_is_not_lost_when_it_is_stopped(peers, tmp_path):
+    srv = FakeResponses([[call("bash", 1, command="touch started; sleep 2")], [say("Steered")],
+                         [call("bash", 2, command="touch again; sleep 60")], [say("Resumed")]])
+    configure(srv)
+
+    def steer(text):
+        return peer.response(peer.send("_session/steering", {"sessionId": sid, "prompt": [
+            {"type": "text", "text": text}]}))["result"]["outcome"]
+    try:
+        peer = peers()
+        assert peer.initialize()["_meta"]["steering"]["supported"] is True
+        sid = peer.new(tmp_path)
+        assert steer("nobody is working") == "promptRequired"
+        rid = peer.prompt(sid, "work")
+        wait_for_file(tmp_path / "started")
+        assert steer("turn left") == "injected"
+        assert peer.response(rid)["result"]["stopReason"] == "end_turn"
+        assert len(srv.requests) == 2 and "turn left" in json.dumps(srv.requests[1])
+
+        rid = peer.prompt(sid, "work more")
+        wait_for_file(tmp_path / "again")
+        assert steer("turn right") == "injected"
+        peer.send("session/cancel", {"sessionId": sid}, notification=True)
+        assert peer.response(rid)["result"]["stopReason"] == "cancelled"
+        assert peer.response(peer.prompt(sid, "go on"))["result"]["stopReason"] == "end_turn"
+        assert "turn right\\n\\ngo on" in json.dumps(srv.requests[-1])
+    finally:
+        srv.close()
+
+
+def wait_for_file(path, seconds=15):
+    deadline = time.monotonic() + seconds
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path.name} was not written"
+        time.sleep(.05)
+
+
 def test_cancel_running_command_and_continue(peers, tmp_path):
     if os.name == "nt":
         py = shlex.quote(sys.executable.replace("\\", "/"))
@@ -231,7 +271,7 @@ def test_cancel_running_command_and_continue(peers, tmp_path):
         busy = peer.response(peer.prompt(sid, "must not steer"))
         assert "error" in busy
         peer.send("session/cancel", {"sessionId": sid}, notification=True)
-        assert peer.response(rid)["result"] == {"stopReason": "cancelled"}
+        assert peer.response(rid)["result"]["stopReason"] == "cancelled"
         deadline = time.monotonic() + 2
         while _pid_alive(pid) and time.monotonic() < deadline:
             time.sleep(.02)
@@ -554,7 +594,7 @@ def test_a_prompt_another_process_took_first_is_reported_as_not_sent(tmp_path):
         assert not srv.requests
         assert [e for e in control.history(ctl.dir) if e["type"] == "user"] == []
         ctl.worker.join(5)
-        assert ask(4, "session/prompt", prompt)["result"] == {"stopReason": "end_turn"}
+        assert ask(4, "session/prompt", prompt)["result"]["stopReason"] == "end_turn"
         assert [e["text"] for e in control.history(ctl.dir) if e["type"] == "user"] == ["never recorded"]
     finally:
         server.close()

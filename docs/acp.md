@@ -83,11 +83,14 @@ A host such as Chrome ACP or OpenBot can launch the same command and supply its 
 - `initialize`: negotiates protocol version 1 and declares only implemented capabilities.
 - `session/new`: creates a normal Freehand session in an existing absolute `cwd`.
 - `session/prompt`: streams assistant text, reasoning when provided by the model, tool starts, running command output
-  and final tool status. The result reports the turn's stop reason. Invalid or unsupported content is rejected.
-  A retry notice separates restarted model output; already-streamed partial text cannot be retracted over ACP.
+  and final tool status. The result reports the turn's stop reason and its tokens (`usage`). Invalid or unsupported
+  content is rejected. A retry notice separates restarted model output; already-streamed partial text cannot be
+  retracted over ACP.
 - `session/set_config_option`: sets `model` or `reasoning_effort` for that session, not the person's default. Their
   values are listed as `configOptions` when a session is created or loaded; the models are the connection's.
 - `usage_update`: the context's tokens, the model's window and the session's cost, after every tool call and turn.
+- `_session/steering` (an extension, announced as `_meta.steering.supported`): a message for the running turn, which
+  the model reads with its next call. It answers `injected`, or `promptRequired` when no turn is running.
 - `session/cancel`: stops the model request and running command, including an active session MCP request. The original
   prompt resolves as `cancelled` after turn cleanup. A later prompt can continue the session.
 - `session/load`: uses an exact Freehand session ID, replays saved messages and tools, and binds the client's current
@@ -99,7 +102,7 @@ audio are not supported. Image handling reuses Freehand's existing PNG/JPEG/GIF/
 per prompt; the selected model must also support images.
 
 Different sessions can run concurrently in one process. A second prompt in an already-busy session is rejected, not
-silently turned into a steering message. One ACP process owns each session's client MCP binding at a time. Closing
+silently turned into a steering message (send that with `_session/steering`). One ACP process owns each session's client MCP binding at a time. Closing
 the connection cancels active turns and releases its MCP resources; saved history remains on disk.
 
 There is no session-list/fork API, remote transport, v2 preview, client filesystem/terminal delegation, or ACP

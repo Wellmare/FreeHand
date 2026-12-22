@@ -21,7 +21,7 @@ from typing import Any, Callable, NamedTuple
 
 from freehand import attachments, export, hooks, inputs, session, ui
 from freehand.runtime import imagefiles, osutil
-from freehand.runtime.agent import SHELLS, Agent, Cancelled, SessionBusy, image_part
+from freehand.runtime.agent import SHELLS, Agent, Cancelled, SessionBusy, image_part, shells
 from freehand.snapshots import SnapshotError, Snapshots
 from freehand.suggestions import Suggestions
 
@@ -683,7 +683,7 @@ class Controller:
                 self.elsewhere = True
                 raise ControlError("The model is working on this session in another Freehand window or terminal. "
                                    "Your message stays in the input: send it once that turn is done.")
-            if osutil.WINDOWS and not osutil.find_bash():
+            if osutil.WINDOWS and "bash" in shells(self.agent.cfg) and not osutil.find_bash():
                 raise ControlError(f"Freehand needs Git Bash: {osutil.NO_BASH}. Then restart Freehand and send again.")
             problem = session.credentials_problem(self.agent.cfg)
             if problem:
