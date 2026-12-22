@@ -175,6 +175,38 @@ def test_prompt_bash_stream_and_reload(peers, tmp_path):
         srv.close()
 
 
+def test_a_client_picks_the_model_and_effort_of_its_session_only(peers, tmp_path):
+    srv = FakeResponses([[say("ok")]])
+    configure(srv)
+    session.save_setting("context_window", 100_000)
+    session.save_setting("connections", {"c": {"name": "Test", "config": {
+        k: v for k, v in session.read_settings().items() if k in session.CONNECTION_SETTINGS},
+        "models": ["offline", "Vendor/other-2"]}})
+    session.save_setting("active_connection", "c")
+    try:
+        peer = peers()
+        peer.initialize()
+        made = peer.request("session/new", {"cwd": str(tmp_path), "mcpServers": []})
+        sid, (model, effort) = made["sessionId"], made["configOptions"]
+        assert (model["category"], model["type"], model["currentValue"]) == ("model", "select", "offline")
+        assert [o["value"] for o in model["options"]] == ["offline", "Vendor/other-2"]
+        assert effort["category"] == "thought_level" and effort["currentValue"] == "high"
+
+        def pick(key, value):
+            return peer.response(peer.send("session/set_config_option",
+                                           {"sessionId": sid, "configId": key, "value": value}))
+        assert pick("model", "Vendor/other-2")["result"]["configOptions"][0]["currentValue"] == "Vendor/other-2"
+        assert pick("reasoning_effort", "low")["result"]["configOptions"][1]["currentValue"] == "low"
+        assert pick("reasoning_effort", "enormous")["error"]["code"] == -32602
+        assert pick("mode", "plan")["error"]["code"] == -32602
+        assert peer.response(peer.prompt(sid, "hi"))["result"]["stopReason"] == "end_turn"
+        assert srv.requests[0]["model"] == "Vendor/other-2" and srv.requests[0]["reasoning"]["effort"] == "low"
+        used = updates(peer, "usage_update")[-1]
+        assert used["used"] > 0 and used["size"] == 100_000
+        assert session.read_settings()["model"] == "offline"          # the person's default is theirs
+    finally:
+        srv.close()
+
 def test_cancel_running_command_and_continue(peers, tmp_path):
     if os.name == "nt":
         py = shlex.quote(sys.executable.replace("\\", "/"))
@@ -304,7 +336,7 @@ def test_load_replays_a_history_longer_than_the_output_queue(peers, tmp_path):
             f.write(json.dumps({"kind": "assistant", "text": f"answer {n}"}) + "\n")
     resumed = peers()
     resumed.initialize()
-    assert resumed.request("session/load", {"sessionId": sid, "cwd": str(tmp_path), "mcpServers": []}) == {}
+    assert "sessionId" not in resumed.request("session/load", {"sessionId": sid, "cwd": str(tmp_path), "mcpServers": []})
     asked = [u["content"]["text"] for u in updates(resumed, "user_message_chunk")]
     answered = [u["content"]["text"] for u in updates(resumed, "agent_message_chunk")]
     assert asked == [f"question {n}" for n in range(turns)]

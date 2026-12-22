@@ -17,9 +17,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from freehand import __version__, acp_mcp, control, mcp, session
+from freehand import __version__, acp_mcp, control, mcp, session, ui
 from freehand.runtime import osutil
-from freehand.runtime.agent import image_part
+from freehand.runtime.agent import SHELLS, image_part
 
 MAX_BYTES = 16 * 1024 * 1024
 
@@ -113,7 +113,7 @@ class Conversation:
         args = event.get("args") or {}
         name = event.get("name", "tool")
         self.update(sessionUpdate="tool_call", toolCallId=self.tool, title=str(args.get("description") or name),
-                    kind="execute" if name == "bash" else "other", status="in_progress", rawInput=args)
+                    kind="execute" if name in SHELLS else "other", status="in_progress", rawInput=args)
 
     def tool_update(self, text: str, status: str) -> None:
         if self.tool:
@@ -138,8 +138,10 @@ class Conversation:
             elif kind == "tool_end":
                 self.tool_update(event.get("output", ""), "completed" if event.get("ok") else "failed")
                 self.tool = None
+                self.usage()
             elif kind == "turn_end":
                 self.status = event["status"]
+                self.usage()
                 # only a session another process took first ends in an error with the message handed back
                 self.not_sent = self.status == "error" and bool(event.get("not_sent"))
                 if self.status not in ("replied", "interrupted", "error"):
@@ -200,6 +202,41 @@ class Conversation:
             self.broker.cancel()
         finally:
             self.cancel_done.set()
+
+    def config_options(self) -> list[dict[str, Any]]:
+        """The session's model and reasoning effort as ACP select options, with what can be chosen instead."""
+        cfg = {**self.ctl.agent.cfg, **self.ctl.pending}
+        model = str(cfg.get("model") or "")
+        try:
+            models = ui.offered_models(cfg)
+        except Exception:  # noqa: BLE001 -- no key or no network: the current model is still an answer
+            models = []
+        out = [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+                "options": [{"value": m, "name": m} for m in dict.fromkeys([*models, *([model] if model else [])])]}]
+        efforts = session.model_efforts(cfg, model)
+        if efforts:
+            out.append({"id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level",
+                        "type": "select", "currentValue": str(cfg.get("reasoning_effort") or ""),
+                        "options": [{"value": e, "name": e} for e in efforts]})
+        return out
+
+    def set_option(self, params: dict[str, Any]) -> dict[str, Any]:
+        key, value = string(params, "configId"), string(params, "value")
+        if key not in ("model", "reasoning_effort"):
+            raise RpcError(-32602, "Unknown configId.")
+        try:
+            # this session only: a client that opens a thread on a model does not choose the person's default
+            self.ctl.configure(key, value, default=False)
+        except control.ControlError as exc:
+            raise RpcError(-32602, str(exc)) from None
+        return {"configOptions": self.config_options()}
+
+    def usage(self) -> None:
+        meta, window = self.ctl.agent.meta, self.ctl.agent.cfg.get("context_window")
+        used = meta.get("last_context_tokens")
+        if used and window:
+            cost = {"cost": {"amount": meta["cost_usd"], "currency": "USD"}} if meta.get("cost_known") else {}
+            self.update(sessionUpdate="usage_update", used=int(used), size=int(window), **cost)
 
     def replay(self) -> None:
         for event in control.history(self.ctl.dir):
@@ -300,7 +337,7 @@ class Server:
             raise RpcError(-32600, "Initialize the connection first.")
         if method in ("session/new", "session/load"):
             return self.open(params, load=method == "session/load")
-        if method not in ("session/prompt", "session/cancel"):
+        if method not in ("session/prompt", "session/cancel", "session/set_config_option"):
             raise RpcError(-32601, "Method not found")
         sid = string(params, "sessionId")
         conv = self.sessions.get(sid)
@@ -308,6 +345,8 @@ class Server:
             raise RpcError(-32602, "Unknown sessionId; create or load the session first.")
         if method == "session/cancel":
             conv.cancel()
+        elif method == "session/set_config_option":
+            return conv.set_option(params)
         else:
             conv.prompt(rid, params.get("prompt"), self.finish)
         return {}
@@ -362,7 +401,7 @@ class Server:
                 ctl.suggestions.cancel()
             broker.close()
             raise
-        return {} if load else {"sessionId": directory.name}
+        return {**({} if load else {"sessionId": directory.name}), "configOptions": conv.config_options()}
 
     def close(self) -> None:
         for conv in self.sessions.values():

@@ -23,10 +23,10 @@ Set defaults through Freehand's normal configuration, or put per-process overrid
 freehand --provider openai-chat --api-base http://localhost:8000/v1 --model local-model acp
 ```
 
-Overrides apply to new sessions, not to global defaults or the configuration of a loaded session. ACP model/mode
-selectors are not exposed in this version. Clients launched outside a terminal may have a different `PATH` and
-environment; use an absolute executable path and arrange for any required API-key environment variable to be
-inherited. Do not put keys in command-line arguments.
+Overrides apply to new sessions, not to global defaults or the configuration of a loaded session. A client can also
+pick the model and the reasoning effort of one session (`session/set_config_option`); there are no modes. Clients
+launched outside a terminal may have a different `PATH` and environment; use an absolute executable path and arrange
+for any required API-key environment variable to be inherited. Do not put keys in command-line arguments.
 
 ### Zed
 
@@ -85,6 +85,9 @@ A host such as Chrome ACP or OpenBot can launch the same command and supply its 
 - `session/prompt`: streams assistant text, reasoning when provided by the model, tool starts, running command output
   and final tool status. The result reports the turn's stop reason. Invalid or unsupported content is rejected.
   A retry notice separates restarted model output; already-streamed partial text cannot be retracted over ACP.
+- `session/set_config_option`: sets `model` or `reasoning_effort` for that session, not the person's default. Their
+  values are listed as `configOptions` when a session is created or loaded; the models are the connection's.
+- `usage_update`: the context's tokens, the model's window and the session's cost, after every tool call and turn.
 - `session/cancel`: stops the model request and running command, including an active session MCP request. The original
   prompt resolves as `cancelled` after turn cleanup. A later prompt can continue the session.
 - `session/load`: uses an exact Freehand session ID, replays saved messages and tools, and binds the client's current
